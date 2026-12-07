@@ -26,7 +26,7 @@ export class TrackReceiver {
     isActive: () => boolean,
     logger: Logger<ILogObj>,
     // The channel's frame key, for a track whose publisher encrypts its frames
-    frameKey: () => Buffer | undefined = () => undefined
+    frameKey: () => Buffer | undefined
   ) {
     this.sourceId = `${info.connectionId}:${info.trackSid}`
     track.onReceiveRtp.subscribe((packet) => {

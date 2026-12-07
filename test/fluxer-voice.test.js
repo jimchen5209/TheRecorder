@@ -87,6 +87,21 @@ test('someone in the channel: joins; the first grant opens the room and starts r
   assert.deepEqual(calls, ['startStream'])
 })
 
+test('the media key of the latest grant becomes the frame key; an older key derived later does not win; leaving forgets it', async (t) => {
+  const { deriveFrameKey } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  const { voice, conn } = await recording(t)
+  const keyed = (e2eeKey) => conn.emit('grant', { endpoint: 'voice.example', token: 't1', connectionId: 'conn', e2eeKey })
+  keyed('key-a')
+  keyed('key-b')
+  const expected = await deriveFrameKey('key-b')
+  // PBKDF2 runs on the thread pool, outside the mocked timers; another derivation of key-a outlasts the first one
+  await deriveFrameKey('key-a')
+  for (let i = 0; i < 100 && !voice.frameKey; i++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(voice.frameKey, expected)
+  conn.leave()
+  assert.equal(voice.frameKey, undefined)
+})
+
 test('a token refresh grant for the same voice server keeps the room', async (t) => {
   const { conn } = await recording(t)
   grant(conn, 'voice.example', 't2')

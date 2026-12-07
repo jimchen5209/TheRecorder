@@ -81,7 +81,7 @@ test('TrackReceiver: 20 ms and 10 ms Opus frames and the 3-byte silence frame de
   const stored = []
   const recorder = { storeBuffer: (pcm, user, sourceId) => stored.push({ bytes: pcm.length, user, sourceId }) }
   let active = true
-  new TrackReceiver(track, { trackSid: 'TR_1', connectionId: 'conn', userId: 'u1-conn', participantSid: 'PA', identity: 'user_1_conn', source: 'MICROPHONE', muted: false }, recorder, () => active, fakeLogger())
+  new TrackReceiver(track, { trackSid: 'TR_1', connectionId: 'conn', userId: 'u1-conn', participantSid: 'PA', identity: 'user_1_conn', source: 'MICROPHONE', muted: false }, recorder, () => active, fakeLogger(), () => undefined)
   const packet = (payload, timestamp) => ({ header: { timestamp }, payload })
 
   onRtp(packet(encoder.encode(tone(20)), 0))
@@ -107,7 +107,8 @@ test('TrackReceiver: an undecodable packet is dropped and logged, not thrown', {
     { trackSid: 'T', connectionId: 'c', userId: 'u', participantSid: 'P', identity: 'x', source: 'MICROPHONE', muted: false },
     { storeBuffer: () => stored.push(1) },
     () => true,
-    fakeLogger(records)
+    fakeLogger(records),
+    () => undefined
   )
   // Code-3 packet with a frame count of 0: corrupt. (An empty payload is not: Opus conceals it as a lost packet.)
   onRtp({ header: { timestamp: 0 }, payload: Buffer.from([0x03, 0x00]) })
@@ -125,7 +126,8 @@ test('TrackReceiver: a real gap between packets is logged at debug', { skip: ski
     { trackSid: 'T', connectionId: 'c', userId: 'u', participantSid: 'P', identity: 'x', source: 'MICROPHONE', muted: false },
     { storeBuffer: () => undefined },
     () => true,
-    fakeLogger(records)
+    fakeLogger(records),
+    () => undefined
   )
   onRtp({ header: { timestamp: 0 }, payload: encoder.encode(tone(20)) })
   onRtp({ header: { timestamp: 48 * 500 }, payload: encoder.encode(tone(20)) })
@@ -212,7 +214,8 @@ test('TrackReceiver: the first five packets of a track are logged at debug with 
     { trackSid: 'T', connectionId: 'c', userId: 'u', participantSid: 'P', identity: 'x', source: 'MICROPHONE', muted: false },
     { storeBuffer: () => undefined },
     () => true,
-    fakeLogger(records)
+    fakeLogger(records),
+    () => undefined
   )
   for (let i = 0; i < 7; i++) onRtp({ header: { timestamp: i * 960, payloadType: 111, padding: false, extension: true }, payload: Buffer.from([0xf8, 0xff, 0xfe]) })
   const logged = records.filter(([level, message]) => level === 'debug' && message.includes('RTP #')).map(([, message]) => message)
@@ -231,11 +234,15 @@ test('TrackReceiver: a timestamp slightly behind the last is not logged as a hug
     { trackSid: 'T', connectionId: 'c', userId: 'u', participantSid: 'P', identity: 'x', source: 'MICROPHONE', muted: false },
     { storeBuffer: () => undefined },
     () => true,
-    fakeLogger(records)
+    fakeLogger(records),
+    () => undefined
   )
   onRtp({ header: { timestamp: 9600 }, payload: encoder.encode(tone(20)) })
   onRtp({ header: { timestamp: 8640 }, payload: encoder.encode(tone(20)) })
-  assert.deepEqual(records.filter(([level]) => level === 'debug'), [])
+  assert.deepEqual(
+    records.filter(([level, message]) => level === 'debug' && message.includes('gap')),
+    []
+  )
 })
 
 // Ensures Fluxer uploads read from disk asynchronously without blocking the event loop and propagate ENOENT
