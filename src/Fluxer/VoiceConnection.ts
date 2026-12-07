@@ -8,6 +8,7 @@ import * as Destinations from '../Delivery/Delivery'
 import { RecordingSession } from '../Recording/RecordingSession'
 import type { FluxerChannel } from '../Shared/Config'
 import type { VoicePresenceTracker } from './Presence'
+import { deriveFrameKey } from './Voice/FrameDecryptor'
 import { LiveKitSession, type RemoteTrackInfo } from './Voice/LiveKitSession'
 import type { FluxerVoiceConnection, FluxerVoiceManager, VoiceGrant } from './Voice/Manager'
 import { TrackReceiver } from './Voice/TrackReceiver'
@@ -35,6 +36,9 @@ export class FluxerVoice extends EventEmitter {
   private endpoint = ''
   // The latest LiveKit access token, from the gateway grant or a LiveKit refresh; a secret: never log it
   private token = ''
+  // The channel's media key from the latest grant, and the frame key derived from it once ready; secrets: never log them
+  private e2eeKey: string | undefined
+  private frameKey: Buffer | undefined
   // A new connection or a close makes the work of the earlier one stale
   private generation = 0
   private reconnecting = false
@@ -143,6 +147,7 @@ export class FluxerVoice extends EventEmitter {
       this.reconnecting = false
       this.session?.close()
       this.session = undefined
+      this.setE2eeKey(undefined)
       this.stopRecording()
     })
   }
@@ -152,6 +157,7 @@ export class FluxerVoice extends EventEmitter {
     const moved = this.endpoint !== '' && grant.endpoint !== this.endpoint
     this.endpoint = grant.endpoint
     this.token = grant.token
+    this.setE2eeKey(grant.e2eeKey)
     if (!this.session && !this.reconnecting && !this.opening) {
       // The first grant of the connection
       this.opening = true
@@ -171,6 +177,20 @@ export class FluxerVoice extends EventEmitter {
       this.logger.warn('The voice server changed, reconnecting...')
       this.onSessionLost(this.session, false, true)
     }
+  }
+
+  // Encrypted frames are dropped until the key is derived (PBKDF2, well under a second); a newer key wins over a slower older one
+  private setE2eeKey(e2eeKey: string | undefined) {
+    if (e2eeKey === this.e2eeKey) return
+    this.e2eeKey = e2eeKey
+    this.frameKey = undefined
+    if (!e2eeKey) return
+    deriveFrameKey(e2eeKey).then(
+      (frameKey) => {
+        if (this.e2eeKey === e2eeKey) this.frameKey = frameKey
+      },
+      (error) => this.logger.error(`Deriving the media key failed: ${error}`)
+    )
   }
 
   private async openSession(generation: number) {
@@ -214,7 +234,14 @@ export class FluxerVoice extends EventEmitter {
     if (this.channelConfig.ignoreUsers.includes(info.userId)) return
     this.logger.info(`Receiving ${info.userId} (connection ${info.connectionId}, track ${info.trackSid})`)
     // Per-user files are per connection: <userId>-<connectionId>-<start>.mp3, so one person on two devices gets two files
-    new TrackReceiver(track, { ...info, userId: `${info.userId}-${info.connectionId}` }, this.recording.recorder, () => this._active, this.logger)
+    new TrackReceiver(
+      track,
+      { ...info, userId: `${info.userId}-${info.connectionId}` },
+      this.recording.recorder,
+      () => this._active,
+      this.logger,
+      () => this.frameKey
+    )
   }
 
   // immediate: reconnect without waiting first (a new voice server); fatal: removed by the server, so the recording ends

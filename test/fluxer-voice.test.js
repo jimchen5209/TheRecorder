@@ -67,7 +67,7 @@ function setup(t, users = () => ['u1']) {
   }
   return { voice, conn, admin, records, calls, joins: () => joins }
 }
-const grant = (conn, endpoint = 'voice.example', token = 't1') => conn.emit('grant', { endpoint, token, connectionId: 'conn', encrypted: false })
+const grant = (conn, endpoint = 'voice.example', token = 't1') => conn.emit('grant', { endpoint, token, connectionId: 'conn', e2eeKey: undefined })
 
 async function recording(t) {
   const s = setup(t)

@@ -1,5 +1,6 @@
 // Fluxer pure logic: presence tracking, trusted endpoints, identity parsing, TrackReceiver decoding.
 // No network: TrackReceiver gets a fake track fed with Opus packets encoded here from a synthetic tone.
+const crypto = require('node:crypto')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { fakeLogger, tone, stubApp } = require('./helpers')
@@ -129,9 +130,94 @@ test('TrackReceiver: a real gap between packets is logged at debug', { skip: ski
   onRtp({ header: { timestamp: 0 }, payload: encoder.encode(tone(20)) })
   onRtp({ header: { timestamp: 48 * 500 }, payload: encoder.encode(tone(20)) })
   assert.deepEqual(
-    records.filter(([level]) => level === 'debug').map(([, message]) => message),
+    records.filter(([level, message]) => level === 'debug' && message.includes('gap')).map(([, message]) => message),
     ['Track c:T of u: RTP gap of 500 ms']
   )
+})
+
+// A frame as livekit-client's FrameCryptor encrypts audio: the first byte in the clear (also the AAD), then AES-GCM ciphertext and tag, IV, [IV length, key index]
+function encryptFrame(key, frame, iv = crypto.randomBytes(12)) {
+  const cipher = crypto.createCipheriv('aes-128-gcm', key, iv)
+  cipher.setAAD(frame.subarray(0, 1))
+  const body = Buffer.concat([cipher.update(frame.subarray(1)), cipher.final(), cipher.getAuthTag()])
+  return Buffer.concat([frame.subarray(0, 1), body, iv, Buffer.from([12, 0])])
+}
+
+test('deriveFrameKey: the same AES key WebCrypto derives as livekit-client does from a string key', async () => {
+  const { deriveFrameKey } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  const material = await crypto.subtle.importKey('raw', new TextEncoder().encode('room-key'), { name: 'PBKDF2' }, false, ['deriveKey'])
+  const webKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: new TextEncoder().encode('LKFrameEncryptionKey'), hash: 'SHA-256', iterations: 100000 },
+    material,
+    { name: 'AES-GCM', length: 128 },
+    true,
+    ['decrypt']
+  )
+  assert.deepEqual(await deriveFrameKey('room-key'), Buffer.from(await crypto.subtle.exportKey('raw', webKey)))
+})
+
+test('decryptFrame: gives the frame back; a wrong key, a changed byte or a frame that is not encrypted throws', () => {
+  const { decryptFrame } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  const key = crypto.randomBytes(16)
+  const frame = Buffer.from([0xf8, 0xff, 0xfe])
+  const encrypted = encryptFrame(key, frame)
+  assert.equal(encrypted.length, 33)
+  assert.deepEqual(decryptFrame(key, encrypted), frame)
+  assert.throws(() => decryptFrame(crypto.randomBytes(16), encrypted))
+  const changed = Buffer.from(encrypted)
+  changed[0] ^= 1
+  assert.throws(() => decryptFrame(key, changed))
+  assert.throws(() => decryptFrame(key, frame))
+  assert.throws(() => decryptFrame(undefined, encrypted))
+  assert.deepEqual(decryptFrame(undefined, Buffer.alloc(0)), Buffer.alloc(0))
+})
+
+test('TrackReceiver: an encrypted track is decrypted with the frame key; a plain track is not touched', { skip: skipOpus }, () => {
+  const { TrackReceiver } = require('../dist/Fluxer/Voice/TrackReceiver')
+  const encoder = new OpusEncoder(48000, 2)
+  const key = crypto.randomBytes(16)
+  const stored = []
+  const records = []
+  const receive = (encrypted, frameKey) => {
+    let onRtp
+    new TrackReceiver(
+      { ssrc: 1, onReceiveRtp: { subscribe: (fn) => (onRtp = fn) } },
+      { trackSid: 'T', connectionId: 'c', userId: encrypted ? 'enc' : 'plain', participantSid: 'P', identity: 'x', source: 'MICROPHONE', muted: false, encrypted },
+      { storeBuffer: (pcm, user) => stored.push({ user, pcm }) },
+      () => true,
+      fakeLogger(records),
+      frameKey
+    )
+    return onRtp
+  }
+  const frame = encoder.encode(tone(20))
+  const expected = new OpusEncoder(48000, 2).decode(frame)
+
+  receive(true, () => key)({ header: { timestamp: 0 }, payload: encryptFrame(key, frame) })
+  receive(false, () => key)({ header: { timestamp: 0 }, payload: frame })
+  // No key yet: dropped and logged, not decoded as noise
+  receive(true, () => undefined)({ header: { timestamp: 0 }, payload: encryptFrame(key, frame) })
+
+  assert.deepEqual(stored.map(({ user }) => user), ['enc', 'plain'])
+  assert.deepEqual(stored[0].pcm, expected)
+  assert.equal(records.filter(([level]) => level === 'warn').length, 1)
+})
+
+test('TrackReceiver: the first five packets of a track are logged at debug with their header and first bytes', { skip: skipOpus }, () => {
+  const { TrackReceiver } = require('../dist/Fluxer/Voice/TrackReceiver')
+  let onRtp
+  const records = []
+  new TrackReceiver(
+    { ssrc: 1, codec: { mimeType: 'audio/opus', payloadType: 111 }, onReceiveRtp: { subscribe: (fn) => (onRtp = fn) } },
+    { trackSid: 'T', connectionId: 'c', userId: 'u', participantSid: 'P', identity: 'x', source: 'MICROPHONE', muted: false },
+    { storeBuffer: () => undefined },
+    () => true,
+    fakeLogger(records)
+  )
+  for (let i = 0; i < 7; i++) onRtp({ header: { timestamp: i * 960, payloadType: 111, padding: false, extension: true }, payload: Buffer.from([0xf8, 0xff, 0xfe]) })
+  const logged = records.filter(([level, message]) => level === 'debug' && message.includes('RTP #')).map(([, message]) => message)
+  assert.equal(logged.length, 5)
+  assert.equal(logged[0], 'Track c:T of u: RTP #1 pt=111 codec=audio/opus/111 padding=false extension=true size=3 head=f8fffe')
 })
 
 // Found in U1 (seen live as "RTP gap of 89478475 ms"): a timestamp a little behind the last one wraps around to ~2^32/48 ms

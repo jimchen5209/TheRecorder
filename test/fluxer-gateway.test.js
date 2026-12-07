@@ -123,18 +123,19 @@ test('join: the shard comes from the guild id', () => {
   assert.equal(client.sent[0][0], 1)
 })
 
-test('join: a grant after the ack gives endpoint, token and connection id; the token is never logged', () => {
+test('join: a grant after the ack gives endpoint, token, connection id and media key; neither secret is logged', () => {
   const client = fakeClient()
   const records = []
   const connection = new FluxerVoiceManager(client, fakeLogger(records), () => []).join('1', 'v1')
   const grants = []
   connection.on('grant', (grant) => grants.push(grant))
   client.emit(Events.VoiceStateAck, { mutation_id: connection.mutationId, connection_id: 'conn', status: 'ok' })
-  client.emit(Events.VoiceServerUpdate, server({ e2ee_key: 'k' }))
-  assert.deepEqual(grants, [{ endpoint: 'voice.example', token: 'lk', connectionId: 'conn', encrypted: true }])
+  client.emit(Events.VoiceServerUpdate, server({ e2ee_key: 'media-key' }))
+  assert.deepEqual(grants, [{ endpoint: 'voice.example', token: 'lk', connectionId: 'conn', e2eeKey: 'media-key' }])
   assert.equal(connection.mutationId, undefined)
-  assert.ok(records.some(([level, message]) => level === 'warn' && /encrypts call media/.test(message)))
+  assert.ok(records.some(([level, message]) => level === 'info' && /encrypted media/.test(message)))
   assert.ok(!JSON.stringify(records).includes('"lk"') && !JSON.stringify(records).includes(' lk'))
+  assert.ok(!JSON.stringify(records).includes('media-key'))
 })
 
 test('join: a grant before any ack is matched by channel', () => {
