@@ -106,8 +106,11 @@ export function classifyError(error: unknown): ErrorClassification {
         retryAfter?: unknown
         // biome-ignore lint/style/useNamingConvention: external API field name
         retry_after?: unknown
+        res?: { statusCode?: unknown }
         response?: {
           statusCode?: unknown
+          // biome-ignore lint/style/useNamingConvention: Discord API field name
+          retry_after?: unknown
           body?: {
             // biome-ignore lint/style/useNamingConvention: Telegram API field name
             error_code?: unknown
@@ -121,13 +124,13 @@ export function classifyError(error: unknown): ErrorClassification {
     | undefined
   const message = redact(error instanceof Error ? error.message : String(error))
 
-  const statusCandidate = [err?.status, err?.statusCode, err?.response?.statusCode, err?.response?.body?.error_code, err?.code].find((v) => typeof v === 'number') as
-    | number
-    | undefined
+  const statusCandidate = [err?.status, err?.statusCode, err?.res?.statusCode, err?.response?.statusCode, err?.response?.body?.error_code, err?.code].find(
+    (v) => typeof v === 'number'
+  ) as number | undefined
 
-  const retryCandidate = [err?.retryAfter, err?.retry_after, err?.response?.body?.parameters?.retry_after].find((v) => typeof v === 'number' && Number.isFinite(v) && v > 0) as
-    | number
-    | undefined
+  const retryCandidate = [err?.retryAfter, err?.retry_after, err?.response?.retry_after, err?.response?.body?.parameters?.retry_after].find(
+    (v) => typeof v === 'number' && Number.isFinite(v) && v > 0
+  ) as number | undefined
   const retryAfterMs = retryCandidate !== undefined ? retryCandidate * 1000 : undefined
 
   const isPermanent4xx =

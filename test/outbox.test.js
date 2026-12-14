@@ -568,3 +568,29 @@ test('S4-14: outbox admin notifications and logs never leak tokens', async (t) =
   assert.ok(!allText.includes(FAKE_DC_TOKEN), 'discord token leaked in outbox output')
   assert.ok(allText.includes('[redacted]'))
 })
+
+test('S4-review: classifyError handles real DiscordRESTError (res.statusCode) and TelegramError', () => {
+  const { DiscordRESTError } = require('@projectdysnomia/dysnomia')
+  const { TelegramError } = require('node-telegram-bot-api')
+  const { classifyError } = require('../dist/Delivery/Outbox')
+
+  const dc404 = new DiscordRESTError({ method: 'POST', path: '/channels/1/messages' }, { statusCode: 404 }, { code: 10003, message: 'Unknown Channel' }, '')
+  const dc403 = new DiscordRESTError({ method: 'POST', path: '/channels/1/messages' }, { statusCode: 403 }, { code: 50013, message: 'Missing Permissions' }, '')
+  const dc429 = new DiscordRESTError({ method: 'POST', path: '/channels/1/messages' }, { statusCode: 429 }, { message: 'Rate limited', retry_after: 12 }, '')
+  const dc500 = new DiscordRESTError({ method: 'POST', path: '/channels/1/messages' }, { statusCode: 500 }, { message: 'Internal Server Error' }, '')
+
+  assert.equal(classifyError(dc404).isPermanent4xx, true, 'DiscordRESTError 404 (code 10003) must be permanent 4xx')
+  assert.equal(classifyError(dc403).isPermanent4xx, true, 'DiscordRESTError 403 (code 50013) must be permanent 4xx')
+  assert.equal(classifyError(dc429).isPermanent4xx, false, 'DiscordRESTError 429 must be transient')
+  assert.equal(classifyError(dc429).retryAfterMs, 12_000, 'DiscordRESTError 429 must read retry_after')
+  assert.equal(classifyError(dc500).isPermanent4xx, false, 'DiscordRESTError 500 must be transient')
+
+  const tg403 = new TelegramError('403 Forbidden: bot was kicked', { statusCode: 403, body: { ok: false, error_code: 403, description: 'Forbidden' } })
+  const tg429 = new TelegramError('429 Too Many Requests', { statusCode: 429, body: { ok: false, error_code: 429, parameters: { retry_after: 45 } } })
+  const tg502 = new TelegramError('502 Bad Gateway', { statusCode: 502, body: { ok: false, error_code: 502 } })
+
+  assert.equal(classifyError(tg403).isPermanent4xx, true, 'TelegramError 403 must be permanent 4xx')
+  assert.equal(classifyError(tg429).isPermanent4xx, false, 'TelegramError 429 must be transient')
+  assert.equal(classifyError(tg429).retryAfterMs, 45_000, 'TelegramError 429 must read retry_after')
+  assert.equal(classifyError(tg502).isPermanent4xx, false, 'TelegramError 502 must be transient')
+})
