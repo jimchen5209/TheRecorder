@@ -7,6 +7,7 @@ import type { ILogObj, Logger } from 'tslog'
 import type { FluxerInstanceConfig } from '../../Utils/Config'
 import { instances } from '../../Utils/Instances'
 import { redact } from '../../Utils/Redact'
+import * as Destinations from '../Output/Destinations'
 import { discoverInstance, isTrustedEndpoint } from './Discovery'
 import { VoicePresenceTracker, type VoiceStateUpdate } from './Presence'
 import { FluxerVoice } from './Voice'
@@ -48,6 +49,10 @@ function guardGateway(client: Client, origin: string) {
   }) as typeof rest.get
 }
 
+const START_RETRY_BASE_MS = 5 * 1000
+const START_RETRY_MAX_MS = 5 * 60 * 1000
+const START_NOTIFY_INTERVAL_MS = 60 * 60 * 1000
+
 export class Fluxer {
   public readonly instance: FluxerInstanceConfig
   private logger: Logger<ILogObj>
@@ -58,6 +63,9 @@ export class Fluxer {
   private voices = new Map<string, FluxerVoice>()
   // Set while a Guild Create carrying voice states is handled, see listen()
   private syncedGuildId: string | undefined
+  private retryStopped = false
+  private retryTimer: NodeJS.Timeout | undefined
+  private cancelRetrySleep: (() => void) | undefined
 
   constructor(instance: FluxerInstanceConfig) {
     this.instance = instance
@@ -86,14 +94,70 @@ export class Fluxer {
     try {
       await client.login(this.instance.botToken)
     } catch (error) {
-      await this.disconnect()
+      await this.cleanupClient()
       throw error
     }
   }
 
-  public async disconnect() {
+  public async startWithRetry() {
+    this.retryStopped = false
+    let delayMs = START_RETRY_BASE_MS
+    let failedOnce = false
+    let lastNotifyAt = -Infinity
+    while (!this.retryStopped) {
+      try {
+        if (this.client || this.voices.size > 0) await this.cleanupClient()
+        await this.start()
+        if (this.retryStopped) {
+          await this.cleanupClient()
+          return
+        }
+        if (failedOnce) {
+          await Destinations.sendAdminMessage(instances.discord?.client, this.logger, `Fluxer 實例 ${this.instance.id} 已連上`)
+        }
+        return
+      } catch (error) {
+        if (this.retryStopped) return
+        const message = redact(error instanceof Error ? error.message : String(error))
+        this.logger.error(`Fluxer instance ${this.instance.id} failed to start: ${message}`)
+        failedOnce = true
+        const now = Date.now()
+        if (now - lastNotifyAt >= START_NOTIFY_INTERVAL_MS) {
+          lastNotifyAt = now
+          await Destinations.sendAdminMessage(instances.discord?.client, this.logger, `Fluxer 實例 ${this.instance.id} 啟動失敗，將重試: ${message}`)
+        }
+        if (this.retryStopped) return
+        const waitMs = Math.round(delayMs * (0.8 + Math.random() * 0.4))
+        delayMs = Math.min(delayMs * 2, START_RETRY_MAX_MS)
+        await this.waitForRetry(waitMs)
+      }
+    }
+  }
+
+  private waitForRetry(ms: number) {
+    return new Promise<void>((resolve) => {
+      this.cancelRetrySleep = () => {
+        if (this.retryTimer) {
+          clearTimeout(this.retryTimer)
+          this.retryTimer = undefined
+        }
+        this.cancelRetrySleep = undefined
+        resolve()
+      }
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined
+        this.cancelRetrySleep = undefined
+        resolve()
+      }, ms)
+    })
+  }
+
+  private async cleanupClient() {
     const client = this.client
-    if (!client) return
+    if (!client) {
+      this.voices.clear()
+      return
+    }
     this.logger.info('Shutting down...')
     // The rest of each recording is sent first; a fluxer destination still needs the client
     await Promise.all([...this.voices.values()].map((voice) => voice.stop()))
@@ -102,6 +166,12 @@ export class Fluxer {
     this.manager?.dispose()
     this.manager = undefined
     await client.destroy().catch(() => undefined)
+  }
+
+  public async disconnect() {
+    this.retryStopped = true
+    this.cancelRetrySleep?.()
+    await this.cleanupClient()
   }
 
   // For a fluxer destination: a message, with a file when given. Throws when the instance is not connected or the upload fails.
