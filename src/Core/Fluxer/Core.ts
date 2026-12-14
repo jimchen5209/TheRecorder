@@ -1,7 +1,7 @@
 // One Fluxer instance, official or self-hosted. Gateway handling follows jimchen5209/Discord-Voice-log
 // (branch fluxer/f4-voice @ 155dd56, src/Fluxer/Fluxer.ts, AGPL-3.0-only).
 
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { Client, Events, type Guild, Routes } from '@fluxerjs/core'
 import type { ILogObj, Logger } from 'tslog'
 import type { FluxerInstanceConfig } from '../../Utils/Config'
@@ -178,7 +178,7 @@ export class Fluxer {
   public async send(channelId: string, content: string, file?: { name: string; path: string }) {
     const client = this.client
     if (!client?.isReady()) throw new Error(`Fluxer instance ${this.instance.id} is not connected`)
-    await client.channels.send(channelId, file ? { content, files: [{ name: file.name, data: readFileSync(file.path) }] } : content)
+    await client.channels.send(channelId, file ? { content, files: [{ name: file.name, data: await readFile(file.path) }] } : content)
   }
 
   // As DiscordVoice: a direct message to each admin of the instance when logErrorsToAdmin is on; one failing does not stop the others

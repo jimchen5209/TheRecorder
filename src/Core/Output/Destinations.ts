@@ -1,4 +1,4 @@
-import { readFileSync as readFile } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import type { Client } from '@projectdysnomia/dysnomia'
 import type { ILogObj, Logger } from 'tslog'
 import type { FileDestination } from '../../Utils/Config'
@@ -92,7 +92,7 @@ export async function sendRecord(fileDest: FileDestination[], discord: Client | 
         const caption = recordCaption(channelId, file)
         await discord.createMessage(element.id, {
           content: caption,
-          attachments: [{ filename: file.audioFileName, file: readFile(file.audioFilePath) }]
+          attachments: [{ filename: file.audioFileName, file: await readFile(file.audioFilePath) }]
         })
       }
       if (element.sendPerUser) {
@@ -101,7 +101,7 @@ export async function sendRecord(fileDest: FileDestination[], discord: Client | 
           const caption = recordCaption(channelId, file, userFile)
           await discord.createMessage(element.id, {
             content: caption,
-            attachments: [{ filename: userFile.audioFileName, file: readFile(userFile.audioFilePath) }]
+            attachments: [{ filename: userFile.audioFileName, file: await readFile(userFile.audioFilePath) }]
           })
         }
       }
