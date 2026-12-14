@@ -277,15 +277,23 @@ export class Config {
       if (!instance.enabled) return
       enabled.add(instance.id)
       if (!instance.botToken) problems.push(`${name} is enabled but has no botToken`)
+      const seenChannels = new Set<string>()
       instance.channels.forEach((channel, channelIndex) => {
         if (!channel.id) problems.push(`${name}.channels[${channelIndex}] has no id`)
+        else if (seenChannels.has(channel.id)) problems.push(`${name}.channels[${channelIndex}].id "${channel.id}" is used twice`)
+        seenChannels.add(channel.id)
         if (!channel.guildId) problems.push(`${name}.channels[${channelIndex}] has no guildId`)
       })
     })
 
     const channels: [string, DiscordChannel][] = []
     if (this.discordEnabled) {
-      for (const [index, channel] of this._discord.channels.entries()) channels.push([`discord.channels[${index}]`, channel])
+      const seenDiscordChannels = new Set<string>()
+      for (const [index, channel] of this._discord.channels.entries()) {
+        if (channel.id && seenDiscordChannels.has(channel.id)) problems.push(`discord.channels[${index}].id "${channel.id}" is used twice`)
+        if (channel.id) seenDiscordChannels.add(channel.id)
+        channels.push([`discord.channels[${index}]`, channel])
+      }
     }
     for (const [index, instance] of this._fluxer.entries()) {
       if (!instance.enabled) continue
