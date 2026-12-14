@@ -13,6 +13,8 @@
 9. Install `pm2` via `npm install -g pm2` (Optional but recommended)
 10. Start the bot with `npm run start` or `pm2 reload ecosystem.config.js`
 
+> Do not set `DEBUG=node-telegram-bot-api*` or `DEBUG=*` in production: `node-telegram-bot-api` logs request URLs containing the bot token to stderr.
+
 ## Fluxer (official or self-hosted)
 
 Add one entry per Fluxer instance to `fluxer` in `config.json`. Each instance needs its own bot token. A new or upgraded `config.json` has the official instance (`"id": "official"`, `https://fluxer.com`) turned off; set `enabled` to `true` and fill it in to use it.

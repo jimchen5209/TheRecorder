@@ -6,6 +6,7 @@ import { Client, Events, type Guild, Routes } from '@fluxerjs/core'
 import type { ILogObj, Logger } from 'tslog'
 import type { FluxerInstanceConfig } from '../../Utils/Config'
 import { instances } from '../../Utils/Instances'
+import { redact } from '../../Utils/Redact'
 import { discoverInstance, isTrustedEndpoint } from './Discovery'
 import { VoicePresenceTracker, type VoiceStateUpdate } from './Presence'
 import { FluxerVoice } from './Voice'
@@ -114,12 +115,13 @@ export class Fluxer {
   public async sendAdminMessage(message: string) {
     const client = this.client
     if (!this.instance.logErrorsToAdmin || !client?.isReady()) return
+    const safeMessage = redact(message)
     for (const admin of this.instance.admins) {
       try {
         const user = await client.users.fetch(admin)
-        await (await user.createDM()).send(message)
+        await (await user.createDM()).send(safeMessage)
       } catch (error) {
-        this.logger.error(`Message "${message}" send to fluxer admin ${admin} failed: ${error instanceof Error ? error.message : error}`)
+        this.logger.error(`Message "${safeMessage}" send to fluxer admin ${admin} failed: ${redact(error instanceof Error ? error.message : String(error))}`)
       }
     }
   }

@@ -3,6 +3,7 @@ import type { Client } from '@projectdysnomia/dysnomia'
 import type { ILogObj, Logger } from 'tslog'
 import type { FileDestination } from '../../Utils/Config'
 import { instances } from '../../Utils/Instances'
+import { redact } from '../../Utils/Redact'
 import type { IRecordFile, IUserRecordFile } from '../Discord/Recorder/RecordSaver'
 
 // Delivery to a channel's fileDest, moved out of DiscordVoice as it was, known defects included (plan §8: S1/S4 fix them).
@@ -40,14 +41,15 @@ export async function sendMessage(fileDest: FileDestination[], discord: Client |
 }
 
 export async function sendAdminMessage(discord: Client | undefined, logger: Logger<ILogObj>, message: string) {
+  const safeMessage = redact(message)
   if (instances.config.discord.logErrorsToAdmin && discord) {
     for (const admin of instances.config.discord.admins) {
       try {
         const dmChannel = await discord.getDMChannel(admin)
-        await discord.createMessage(dmChannel.id, message)
+        await discord.createMessage(dmChannel.id, safeMessage)
       } catch (error) {
         if (error instanceof Error) {
-          logger.error(`Message "${message}" send to discord admin ${admin} failed: ${error.message}`, error)
+          logger.error(`Message "${safeMessage}" send to discord admin ${admin} failed: ${redact(error.message)}`, error)
         }
       }
     }
@@ -55,10 +57,10 @@ export async function sendAdminMessage(discord: Client | undefined, logger: Logg
   if (instances.config.telegram.logErrorsToAdmin && instances.telegram) {
     for (const admin of instances.config.telegram.admins) {
       try {
-        await instances.telegram.sendMessage(admin, message, true)
+        await instances.telegram.sendMessage(admin, safeMessage, true)
       } catch (error) {
         if (error instanceof Error) {
-          logger.error(`Message "${message}" send to telegram admin ${admin} failed: ${error.message}`, error)
+          logger.error(`Message "${safeMessage}" send to telegram admin ${admin} failed: ${redact(error.message)}`, error)
         }
       }
     }
