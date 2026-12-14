@@ -150,3 +150,30 @@ test('TrackReceiver: a timestamp slightly behind the last is not logged as a hug
   onRtp({ header: { timestamp: 8640 }, payload: encoder.encode(tone(20)) })
   assert.deepEqual(records.filter(([level]) => level === 'debug'), [])
 })
+
+test('S1-3: Fluxer.send reads upload file asynchronously without calling readFileSync and rejects on ENOENT', async (t) => {
+  const fs = require('node:fs')
+  const { stubApp, useTempCwd } = require('./helpers')
+  const tmp = useTempCwd()
+  t.after(() => tmp.cleanup())
+  stubApp()
+  const { Fluxer } = require('../dist/Fluxer/Fluxer')
+  const fluxer = new Fluxer({ id: 'main', enabled: true, origin: 'https://fluxer.example', botToken: 'fake-token', admins: [], logErrorsToAdmin: false, channels: [] })
+  const sent = []
+  fluxer.client = {
+    isReady: () => true,
+    channels: { send: async (channelId, body) => sent.push({ channelId, body }) }
+  }
+  const payload = Buffer.from([0x49, 0x44, 0x33, 0x05, 0x06])
+  fs.writeFileSync('temp/clip.mp3', payload)
+  const syncCalls = []
+  const orig = fs.readFileSync
+  t.mock.method(fs, 'readFileSync', (...args) => {
+    syncCalls.push(args[0])
+    return orig.apply(fs, args)
+  })
+  await fluxer.send('ch-1', 'caption', { name: 'clip.mp3', path: 'temp/clip.mp3' })
+  assert.equal(syncCalls.includes('temp/clip.mp3'), false, 'Fluxer.send must not call readFileSync')
+  assert.deepEqual(sent[0].body.files[0].data, payload)
+  await assert.rejects(() => fluxer.send('ch-1', 'caption', { name: 'missing.mp3', path: 'temp/missing.mp3' }), { code: 'ENOENT' })
+})

@@ -91,6 +91,23 @@ test('as a destination: a message, or a file as an attachment with the caption',
   assert.equal(client.messages[1][1].attachments[0].file.toString(), 'mp3')
 })
 
+test('S1-3: sendFile reads the upload file asynchronously without calling readFileSync and rejects on ENOENT', async (t) => {
+  const { discord, client } = setup(t)
+  const fs = require('node:fs')
+  const payload = Buffer.from([0x49, 0x44, 0x33, 0x01, 0x02, 0x03])
+  fs.writeFileSync('temp/async.mp3', payload)
+  const syncCalls = []
+  const orig = fs.readFileSync
+  t.mock.method(fs, 'readFileSync', (...args) => {
+    syncCalls.push(args[0])
+    return orig.apply(fs, args)
+  })
+  await discord.sendFile('d1', 'cap', { name: 'async.mp3', path: 'temp/async.mp3' })
+  assert.equal(syncCalls.includes('temp/async.mp3'), false, 'Discord.sendFile must not call readFileSync')
+  assert.deepEqual(client.messages[0][1].attachments[0].file, payload)
+  await assert.rejects(() => discord.sendFile('d1', 'cap', { name: 'missing.mp3', path: 'temp/missing.mp3' }), { code: 'ENOENT' })
+})
+
 test('start connects; disconnect stops every channel, then drops the handlers and the connection for good', async (t) => {
   const { discord, client } = setup(t)
   let connects = 0

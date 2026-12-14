@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { Client } from '@projectdysnomia/dysnomia'
 import type { ILogObj, Logger } from 'tslog'
 import type { DiscordConfig } from '../Shared/Config'
@@ -102,7 +102,7 @@ export class Discord {
   }
 
   public async sendFile(channelID: string, caption: string, file: { name: string; path: string }) {
-    await this.client.createMessage(channelID, { content: caption, attachments: [{ filename: file.name, file: readFileSync(file.path) }] })
+    await this.client.createMessage(channelID, { content: caption, attachments: [{ filename: file.name, file: await readFile(file.path) }] })
   }
 
   // Drops the gateway connection and connects again; the handlers and recorded channels stay
