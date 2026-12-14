@@ -138,11 +138,11 @@ test('TrackReceiver: a real gap between packets is logged at debug', { skip: ski
 })
 
 // A frame as livekit-client's FrameCryptor encrypts audio: the first byte in the clear (also the AAD), then AES-GCM ciphertext and tag, IV, [IV length, key index]
-function encryptFrame(key, frame, iv = crypto.randomBytes(12)) {
+function encryptFrame(key, frame, iv = crypto.randomBytes(12), keyIndex = 0) {
   const cipher = crypto.createCipheriv('aes-128-gcm', key, iv)
   cipher.setAAD(frame.subarray(0, 1))
   const body = Buffer.concat([cipher.update(frame.subarray(1)), cipher.final(), cipher.getAuthTag()])
-  return Buffer.concat([frame.subarray(0, 1), body, iv, Buffer.from([12, 0])])
+  return Buffer.concat([frame.subarray(0, 1), body, iv, Buffer.from([12, keyIndex])])
 }
 
 test('deriveFrameKey: the same AES key WebCrypto derives as livekit-client does from a string key', async () => {
@@ -203,6 +203,52 @@ test('TrackReceiver: an encrypted track is decrypted with the frame key; a plain
   assert.deepEqual(stored.map(({ user }) => user), ['enc', 'plain'])
   assert.deepEqual(stored[0].pcm, expected)
   assert.equal(records.filter(([level]) => level === 'warn').length, 1)
+})
+
+// Verifies non-zero frame key index still decrypts with the current key, warns once per track, and drops frames with a wrong key
+test('FrameDecryptor & TrackReceiver: non-zero key index decrypts with current key, warns once per track, and rejects wrong key', { skip: skipOpus }, () => {
+  const { decryptFrameWithKeyIndex } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  const { TrackReceiver } = require('../dist/Fluxer/Voice/TrackReceiver')
+  const encoder = new OpusEncoder(48000, 2)
+  const key = crypto.randomBytes(16)
+  const otherKey = crypto.randomBytes(16)
+  const frame = encoder.encode(tone(20))
+
+  // Direct FrameDecryptor check: returns keyIndex alongside plaintext for index 0 and 1
+  const res0 = decryptFrameWithKeyIndex(key, encryptFrame(key, frame, crypto.randomBytes(12), 0))
+  assert.equal(res0.keyIndex, 0)
+  assert.deepEqual(res0.payload, frame)
+  const res1 = decryptFrameWithKeyIndex(key, encryptFrame(key, frame, crypto.randomBytes(12), 1))
+  assert.equal(res1.keyIndex, 1)
+  assert.deepEqual(res1.payload, frame)
+
+  // TrackReceiver check: key index 1 decrypts and warns once; repeated index 1 does not repeat warn; wrong key drops
+  let onRtp
+  const stored = []
+  const records = []
+  new TrackReceiver(
+    { ssrc: 1, onReceiveRtp: { subscribe: (fn) => (onRtp = fn) } },
+    { trackSid: 'TR_KID', connectionId: 'c', userId: 'u', participantSid: 'P', identity: 'x', source: 'MICROPHONE', muted: false, encrypted: true },
+    { storeBuffer: (pcm) => stored.push(pcm) },
+    () => true,
+    fakeLogger(records),
+    () => key
+  )
+
+  onRtp({ header: { timestamp: 0 }, payload: encryptFrame(key, frame, crypto.randomBytes(12), 0) })
+  assert.equal(stored.length, 1)
+  assert.equal(records.filter(([level]) => level === 'warn').length, 0, 'key index 0 emits no warn')
+
+  onRtp({ header: { timestamp: 960 }, payload: encryptFrame(key, frame, crypto.randomBytes(12), 1) })
+  onRtp({ header: { timestamp: 1920 }, payload: encryptFrame(key, frame, crypto.randomBytes(12), 1) })
+  assert.equal(stored.length, 3, 'both key index 1 frames with matching key decrypt')
+  const kidWarns = records.filter(([level, msg]) => level === 'warn' && /key index 1/.test(String(msg)))
+  assert.equal(kidWarns.length, 1, 'non-zero key index warns only once per track')
+
+  // Wrong key with key index 1: GCM authentication fails, frame dropped, decode-error warn emitted
+  onRtp({ header: { timestamp: 2880 }, payload: encryptFrame(otherKey, frame, crypto.randomBytes(12), 1) })
+  assert.equal(stored.length, 3, 'frame encrypted with wrong key must be dropped')
+  assert.ok(records.some(([level, msg]) => level === 'warn' && /failed to decode/.test(String(msg))))
 })
 
 test('TrackReceiver: the first five packets of a track are logged at debug with their header and first bytes', { skip: skipOpus }, () => {

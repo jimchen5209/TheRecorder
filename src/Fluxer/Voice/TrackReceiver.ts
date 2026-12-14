@@ -2,7 +2,7 @@ import { OpusEncoder } from '@discordjs/opus'
 import type { ILogObj, Logger } from 'tslog'
 import type { MediaStreamTrack } from 'werift'
 import type { Recorder } from '../../Recording/Recorder'
-import { decryptFrame } from './FrameDecryptor'
+import { decryptFrameWithKeyIndex } from './FrameDecryptor'
 import type { RemoteTrackInfo } from './LiveKitSession'
 
 // Logged at debug when the RTP timestamps of a track jump by more than this, for lining tracks up later
@@ -18,6 +18,7 @@ export class TrackReceiver {
   private lastTs: number | undefined
   private decodeErrors = 0
   private loggedPackets = 0
+  private warnedNonZeroKeyIndex = false
 
   constructor(
     track: MediaStreamTrack,
@@ -47,7 +48,16 @@ export class TrackReceiver {
       this.lastTs = ts
       let pcm: Buffer
       try {
-        pcm = this.decoder.decode(info.encrypted ? decryptFrame(frameKey(), packet.payload) : packet.payload)
+        let payload = packet.payload
+        if (info.encrypted) {
+          const decrypted = decryptFrameWithKeyIndex(frameKey(), packet.payload)
+          if (decrypted.keyIndex !== 0 && !this.warnedNonZeroKeyIndex) {
+            this.warnedNonZeroKeyIndex = true
+            logger.warn(`Track ${info.trackSid} uses frame key index ${decrypted.keyIndex}; decrypting with the current key`)
+          }
+          payload = decrypted.payload
+        }
+        pcm = this.decoder.decode(payload)
       } catch (error) {
         // A frame that does not decrypt (no key yet, a wrong key) or a broken packet; logged once per hundred so a bad track does not flood the log
         if (this.decodeErrors++ % 100 === 0) logger.warn(`Track ${this.sourceId} of ${info.userId}: ${this.decodeErrors} packet(s) failed to decode: ${error}`)
