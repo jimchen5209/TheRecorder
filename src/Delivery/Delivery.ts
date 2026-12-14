@@ -137,7 +137,7 @@ export class Delivery {
         })
       } catch (error) {
         this.logger.error(`Error enqueueing ${file.audioFileName} into outbox:`, error)
-        this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; will retry automatically`)
+        this.notifyAdmins(`Could not queue ${file.audioFileName} for delivery; will retry automatically`)
         return { ok: false, error }
       }
       const id = outbox.jobId(job)

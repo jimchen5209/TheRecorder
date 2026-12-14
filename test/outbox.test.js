@@ -676,10 +676,13 @@ test('S4-review: live delivery failure advances backoff to 1m, 5m, 15m, 60m (no 
   assert.equal(job.attempts, 2)
   assert.equal(job.nextRetryAt - Date.now(), 5 * MIN, 'second scheduled retry waits 5m')
 
-  // Enqueue failure (e.g. ENOSPC) must return ok=false without throwing
+  // Enqueue failure (e.g. ENOSPC) must return ok=false without throwing and notify accurately
+  const enqNotices = []
   const badOutbox = { enqueue: () => { throw new Error('ENOSPC') } }
-  const badDelivery = new Delivery(app.config.discord.channels[0], logger, () => undefined, { storageKey: 'c1', platform: 'discord', outbox: badOutbox })
+  const badDelivery = new Delivery(app.config.discord.channels[0], logger, (msg) => enqNotices.push(msg), { storageKey: 'c1', platform: 'discord', outbox: badOutbox })
   const enqRes = await badDelivery.deliver(seg)
   assert.equal(enqRes.ok, false)
   assert.match(enqRes.error.message, /ENOSPC/)
+  assert.equal(enqNotices.length, 1)
+  assert.match(enqNotices[0], /^Could not queue .* for delivery; will retry automatically$/)
 })
