@@ -408,8 +408,10 @@ test('S4-9: job older than 72 hours becomes permanently failed with location and
   await outbox.runOnce()
   assert.ok(fs.existsSync(`temp/failed/c1/${seg.audioFileName}`))
   const notice = adminMessages.find(([target]) => target === 'telegram')?.[1] ?? ''
+  const dayjs = require('dayjs')
+  const expectedDate = dayjs(Date.now() + 7 * DAY).format('YYYY-MM-DD')
   assert.ok(notice.includes('temp/failed/c1'), `notice missing path: ${notice}`)
-  assert.match(notice, /2026-12-20/, `notice missing expected 7-day deletion date: ${notice}`)
+  assert.ok(notice.includes(expectedDate), `notice missing expected local 7-day deletion date ${expectedDate}: ${notice}`)
 })
 
 test('S4-10: temp/failed deletes after 7 days (keeps under 7 days); legacy temp/kept deletes after 7 days without resending', async (t) => {

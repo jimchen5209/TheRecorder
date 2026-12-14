@@ -151,6 +151,18 @@ export function writeJobAtomic(jobPath: string, job: OutboxJob) {
     closeSync(fd)
   }
   renameSync(tmpPath, jobPath)
+  if (dir) {
+    try {
+      const dirFd = openSync(dir, 'r')
+      try {
+        fsyncSync(dirFd)
+      } finally {
+        closeSync(dirFd)
+      }
+    } catch {
+      // Directory fsync is best-effort (not supported on all filesystems)
+    }
+  }
 }
 
 function safeFileSize(filePath: string): number {
@@ -438,7 +450,7 @@ export class Outbox {
     job.lastError = safeReason
     writeJobAtomic(`${failedDir}/${job.jobFileName ?? job.audioFileName}${JOB_SUFFIX}`, job)
 
-    const deleteDate = new Date(now + FAILED_RETENTION_MS).toISOString().slice(0, 10)
+    const deleteDate = dayjs(now + FAILED_RETENTION_MS).format('YYYY-MM-DD')
     const notice = `Channel ${job.channelId} recording ${job.audioFileName} permanently failed (${safeReason}); moved to ${failedDir}/, scheduled for deletion on ${deleteDate}`
     this.logger.error(notice)
     await this.notifyJobAdmins(job, notice)
