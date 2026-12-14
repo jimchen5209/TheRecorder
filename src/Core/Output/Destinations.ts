@@ -29,7 +29,9 @@ export async function sendMessage(fileDest: FileDestination[], discord: Client |
       await instances.telegram.sendMessage(element.id, message)
     }
     if (element.type === 'discord' && element.id !== '' && discord) {
-      await discord.createMessage(element.id, message)
+      await discord
+        .createMessage(element.id, message)
+        .catch((error) => instances.mainLogger.error(`Message to discord ${element.id} failed: ${redact(error instanceof Error ? error.message : String(error))}`))
     }
     // Logged, not thrown: callers send messages without waiting, and a throw there would crash the bot
     if (element.type === 'fluxer' && element.id !== '') {
