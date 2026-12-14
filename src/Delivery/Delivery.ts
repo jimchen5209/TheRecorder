@@ -127,12 +127,19 @@ export class Delivery {
     const outbox = this.meta?.outbox ?? getApp().outbox
     if (outbox) {
       const storageKey = this.meta?.storageKey ?? this.channelConfig.id
-      const job = outbox.enqueue(file, {
-        channelId: this.channelConfig.id,
-        storageKey,
-        platform: this.meta?.platform ?? 'discord',
-        instanceId: this.meta?.instanceId
-      })
+      let job: OutboxJob
+      try {
+        job = outbox.enqueue(file, {
+          channelId: this.channelConfig.id,
+          storageKey,
+          platform: this.meta?.platform ?? 'discord',
+          instanceId: this.meta?.instanceId
+        })
+      } catch (error) {
+        this.logger.error(`Error enqueueing ${file.audioFileName} into outbox:`, error)
+        this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; will retry automatically`)
+        return { ok: false, error }
+      }
       const id = outbox.jobId(job)
       if (!outbox.tryAcquire(id)) return { ok: false, error: new Error(`Job ${id} is already active`) }
       try {
@@ -147,6 +154,7 @@ export class Delivery {
           if (attempt < MAX_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
         }
         const now = Date.now()
+        job.attempts += 1
         job.firstFailedAt ??= now
         job.lastAttemptAt = now
         job.lastError = redact(lastResult.error instanceof Error ? lastResult.error.message : String(lastResult.error))
@@ -154,6 +162,9 @@ export class Delivery {
         outbox.persist(job)
         this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; will retry automatically`)
         return lastResult
+      } catch (error) {
+        this.logger.error(`Unexpected error delivering ${file.audioFileName}:`, error)
+        return { ok: false, error }
       } finally {
         outbox.release(id)
       }

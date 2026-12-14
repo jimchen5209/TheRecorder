@@ -638,3 +638,46 @@ test('S4-review: runOnce and schedulePoll catch disk write errors without unhand
   for (let i = 0; i < 10; i++) await new Promise(setImmediate)
   assert.equal(delivered, true, 'polling continued after previous error and delivered job')
 })
+
+test('S4-review: live delivery failure advances backoff to 1m, 5m, 15m, 60m (no duplicate 1m) and enqueue failure does not throw', async (t) => {
+  const startNow = Date.parse('2026-12-10T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
+  const { logger } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const { Delivery } = require('../dist/Delivery/Delivery')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  app.outbox = outbox
+  t.after(() => outbox.stop())
+
+  app.telegram.sendFile = async () => {
+    throw new Error('down')
+  }
+  const seg = makeSegment('c1', '2026-12-10 20-00-00', [])
+  const delivery = new Delivery(app.config.discord.channels[0], logger, () => undefined, { storageKey: 'c1', platform: 'discord', outbox })
+
+  const p = delivery.deliver(seg)
+  for (let i = 0; i < 4; i++) {
+    await new Promise(setImmediate)
+    t.mock.timers.tick(5000)
+  }
+  const liveRes = await p
+  assert.equal(liveRes.ok, false)
+
+  let job = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job.attempts, 1, 'live failure counts as attempt 1')
+  assert.equal(job.nextRetryAt - job.lastAttemptAt, 1 * MIN, 'first scheduled retry waits 1m')
+
+  // After 1m, first scheduled retry fails → must wait 5m (not 1m again)
+  t.mock.timers.tick(1 * MIN)
+  await outbox.runOnce()
+  job = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job.attempts, 2)
+  assert.equal(job.nextRetryAt - Date.now(), 5 * MIN, 'second scheduled retry waits 5m')
+
+  // Enqueue failure (e.g. ENOSPC) must return ok=false without throwing
+  const badOutbox = { enqueue: () => { throw new Error('ENOSPC') } }
+  const badDelivery = new Delivery(app.config.discord.channels[0], logger, () => undefined, { storageKey: 'c1', platform: 'discord', outbox: badOutbox })
+  const enqRes = await badDelivery.deliver(seg)
+  assert.equal(enqRes.ok, false)
+  assert.match(enqRes.error.message, /ENOSPC/)
+})
