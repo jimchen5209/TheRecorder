@@ -23,7 +23,7 @@ async function sendToFluxer(dest: FileDestination, content: string, file?: { nam
   await fluxer.send(dest.id, content, file)
 }
 
-export async function sendMessage(fileDest: FileDestination[], discord: Client | undefined, message: string) {
+export async function sendMessage(fileDest: FileDestination[], discord: Client | undefined, message: string, logger: Logger<ILogObj> = instances.mainLogger) {
   for (const element of fileDest) {
     if (element.type === 'telegram' && element.id !== '' && instances.telegram) {
       await instances.telegram.sendMessage(element.id, message)
@@ -31,12 +31,12 @@ export async function sendMessage(fileDest: FileDestination[], discord: Client |
     if (element.type === 'discord' && element.id !== '' && discord) {
       await discord
         .createMessage(element.id, message)
-        .catch((error) => instances.mainLogger.error(`Message to discord ${element.id} failed: ${redact(error instanceof Error ? error.message : String(error))}`))
+        .catch((error) => logger.error(`Message to discord ${element.id} failed: ${redact(error instanceof Error ? error.message : String(error))}`))
     }
     // Logged, not thrown: callers send messages without waiting, and a throw there would crash the bot
     if (element.type === 'fluxer' && element.id !== '') {
       await sendToFluxer(element, message).catch((error) =>
-        instances.mainLogger.error(`Message to fluxer ${element.instance}/${element.id} failed: ${error instanceof Error ? error.message : error}`)
+        logger.error(`Message to fluxer ${element.instance}/${element.id} failed: ${redact(error instanceof Error ? error.message : String(error))}`)
       )
     }
   }
