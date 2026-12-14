@@ -244,3 +244,98 @@ test('FailSafe: a second without hits starts the count again', (t) => {
   t.mock.timers.tick(1000)
   assert.equal(failSafe.checkHitExceed(), false)
 })
+
+test('S1-7: Config rejects invalid or non-local http telegram.baseApiUrl with exit 78 and no token leak', (t) => {
+  const tgToken = '123456789:AAFakeTelegramTokenForBaseApiUrlCheck0123'
+  t.mock.method(process, 'exit', (code) => {
+    throw new Exit(code)
+  })
+  for (const bad of ['api.telegram.org', 'http://[bad', 'http://example.com', 'ftp://localhost:8081', '']) {
+    const tmp = useTempCwd()
+    try {
+      const file = valid()
+      file.telegram.token = tgToken
+      file.telegram.baseApiUrl = bad
+      fs.writeFileSync('config.json', JSON.stringify(file))
+      const records = []
+      let exit
+      try {
+        new Config(fakeLogger(records))
+      } catch (error) {
+        if (!(error instanceof Exit)) throw error
+        exit = error.code
+      }
+      assert.equal(exit, 78, `expected exit 78 for baseApiUrl=${JSON.stringify(bad)}`)
+      const out = fatal(records).join('\n')
+      assert.match(out, /baseApiUrl/)
+      assert.ok(!out.includes(tgToken), 'output must not contain telegram token')
+      assert.ok(!out.includes('discord-secret'), 'output must not contain discord token')
+    } finally {
+      tmp.cleanup()
+    }
+  }
+})
+
+test('S1-7: Config accepts valid https, localhost http, and omitted telegram.baseApiUrl', (t) => {
+  t.mock.method(process, 'exit', (code) => {
+    throw new Exit(code)
+  })
+  for (const ok of [undefined, 'https://api.telegram.org', 'http://localhost:8081', 'http://127.0.0.1:8081', 'http://[::1]:8081']) {
+    const tmp = useTempCwd()
+    try {
+      const file = valid()
+      if (ok !== undefined) file.telegram.baseApiUrl = ok
+      fs.writeFileSync('config.json', JSON.stringify(file))
+      const config = new Config(fakeLogger())
+      assert.equal(config.telegram.baseApiUrl, ok)
+    } finally {
+      tmp.cleanup()
+    }
+  }
+})
+
+test('S1-7: Redact masks registered secrets and Telegram bot token patterns', () => {
+  const { registerSecret, redact } = require('../dist/Shared/Redact')
+  const dcToken = 'FakeDiscordTokenValueForRedactTest123456'
+  const tgToken = '123456789:AAFakeTelegramTokenForRedactUnitTest01234'
+  registerSecret(dcToken)
+  registerSecret('short') // < 8 chars ignored
+  const out = redact(`url=https://api.telegram.org/bot${tgToken}/sendMessage dc=${dcToken} short=short`)
+  assert.ok(!out.includes(tgToken))
+  assert.ok(out.includes('bot[redacted]/sendMessage'))
+  assert.ok(!out.includes(dcToken))
+  assert.ok(out.includes('short=short'))
+})
+
+test('S1-7: loggerOptions redacts Error message, cause, stack, strings, and object fields', (t) => {
+  const { Logger } = require('tslog')
+  const { loggerOptions } = require('../dist/Shared/Config')
+  const { registerSecret } = require('../dist/Shared/Redact')
+  const dcToken = 'FakeDiscordTokenForLoggerTransportTest123'
+  const tgToken = '123456789:AAFakeTelegramTokenForLoggerTransport0123'
+  registerSecret(dcToken)
+
+  const lines = []
+  t.mock.method(console, 'log', (...args) => lines.push(args.join(' ')))
+  const logger = new Logger(loggerOptions)
+  const cause = new Error(`Failed to parse URL from https://bad/bot${tgToken}/sendAudio`)
+  const err = new Error(`outer ${dcToken} bot${tgToken}`, { cause })
+  err.stack = `Error: stack ${dcToken} bot${tgToken}\n    at test:1:1`
+
+  logger.error('sending failed', err)
+  logger.info(`plain ${dcToken} ${tgToken}`)
+  logger.warn({ nested: { token: dcToken, url: `https://x/bot${tgToken}/getMe` } })
+
+  const out = lines.join('\n')
+  assert.ok(out.length > 0)
+  assert.ok(!out.includes(tgToken), `telegram token leaked:\n${out}`)
+  assert.ok(!out.includes(dcToken), `discord token leaked:\n${out}`)
+  assert.ok(out.includes('[redacted]'))
+})
+
+test('S1-7: README warns against DEBUG=node-telegram-bot-api* and DEBUG=* in production', () => {
+  const path = require('node:path')
+  const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8')
+  assert.match(readme, /DEBUG=node-telegram-bot-api\*/)
+  assert.match(readme, /DEBUG=\*/)
+})

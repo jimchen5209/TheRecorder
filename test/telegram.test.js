@@ -38,7 +38,7 @@ test('the bot gets the token and API URL, and answers /ping and /ping@bot with p
   new Telegram(config, fakeLogger())
   const bot = bots.at(-1)
   assert.equal(bot.token, 'secret')
-  assert.deepEqual(bot.options, { baseApiUrl: 'https://tg.example' })
+  assert.deepEqual(bot.options, { baseApiUrl: 'https://tg.example', request: { fetchOptions: { redirect: 'error' } } })
   const [[pattern, handler]] = bot.handlers
   assert.ok(pattern.test('/ping') && pattern.test('/ping@my_bot'))
   handler({ chat: { id: 42 }, message_id: 7 })
@@ -76,4 +76,57 @@ test('disconnect stops polling', () => {
   const telegram = new Telegram(config, fakeLogger())
   telegram.disconnect()
   assert.deepEqual(bots.at(-1).calls, [['stopPolling']])
+})
+
+test('S1-7: real Telegram rejects HTTP redirects and loggerOptions redacts invalid baseApiUrl errors', async (t) => {
+  const http = require('node:http')
+  const { Logger } = require('tslog')
+  const { loggerOptions } = require('../dist/Shared/Config')
+  const tgModulePath = require.resolve('node-telegram-bot-api')
+  const distTgPath = require.resolve('../dist/Telegram/Telegram')
+  const savedFake = require.cache[tgModulePath]
+  const savedDist = require.cache[distTgPath]
+  delete require.cache[tgModulePath]
+  delete require.cache[distTgPath]
+  t.after(() => {
+    require.cache[tgModulePath] = savedFake
+    require.cache[distTgPath] = savedDist
+  })
+
+  const { Telegram: RealTelegram } = require('../dist/Telegram/Telegram')
+  const listen = (s) => new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s.address().port)))
+  const close = (s) => new Promise((resolve) => s.close(resolve))
+
+  let targetHit = false
+  const serverB = http.createServer((_req, res) => {
+    targetHit = true
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, result: { message_id: 1 } }))
+  })
+  const portB = await listen(serverB)
+  t.after(() => close(serverB))
+
+  const serverA = http.createServer((_req, res) => {
+    res.writeHead(302, { location: `http://127.0.0.1:${portB}/redirected` })
+    res.end()
+  })
+  const portA = await listen(serverA)
+  t.after(() => close(serverA))
+
+  const tgToken = '123456789:AAFakeTelegramTokenForRealRedirectTest012'
+  const records = []
+  const tgRedirect = new RealTelegram({ token: tgToken, admins: [], logErrorsToAdmin: false, baseApiUrl: `http://127.0.0.1:${portA}` }, fakeLogger(records))
+  await tgRedirect.sendMessage('chat1', 'hello')
+  assert.equal(targetHit, false, 'Telegram must not follow redirects')
+  assert.ok(records.some(([level]) => level === 'error'))
+
+  // Second defense line: bypassing Config validation with invalid baseApiUrl still redacts token in logs
+  const lines = []
+  t.mock.method(console, 'log', (...args) => lines.push(args.join(' ')))
+  const tgBadUrl = new RealTelegram({ token: tgToken, admins: [], logErrorsToAdmin: false, baseApiUrl: 'http://[bad' }, new Logger(loggerOptions))
+  await tgBadUrl.sendMessage('chat1', 'hello')
+  const out = lines.join('\n')
+  assert.ok(out.length > 0)
+  assert.ok(!out.includes(tgToken), `token leaked in error log:\n${out}`)
+  assert.ok(out.includes('[redacted]'))
 })

@@ -4,6 +4,7 @@ import type { ILogObj, Logger } from 'tslog'
 import { getApp } from '../App/App'
 import type { IRecordFile, IUserRecordFile } from '../Recording/RecordSaver'
 import type { DiscordChannel, FileDestination } from '../Shared/Config'
+import { redact } from '../Shared/Redact'
 
 // A place messages and recordings can go: Telegram, Discord, or one Fluxer instance (through Fluxer.send)
 export interface Sink {
@@ -45,14 +46,15 @@ function recordCaption(channelId: string, file: IRecordFile, userFile?: IUserRec
 
 // Telegram, Discord and Fluxer admins who asked for error messages. Discord admins only when discord is given (Discord channels).
 export async function sendAdminMessage(discord: Client | undefined, logger: Logger<ILogObj>, message: string) {
+  const safeMessage = redact(message)
   if (getApp().config.discord.logErrorsToAdmin && discord) {
     for (const admin of getApp().config.discord.admins) {
       try {
         const dmChannel = await discord.getDMChannel(admin)
-        await discord.createMessage(dmChannel.id, message)
+        await discord.createMessage(dmChannel.id, safeMessage)
       } catch (error) {
         if (error instanceof Error) {
-          logger.error(`Message "${message}" send to discord admin ${admin} failed: ${error.message}`, error)
+          logger.error(`Message "${safeMessage}" send to discord admin ${admin} failed: ${redact(error.message)}`, error)
         }
       }
     }
@@ -60,10 +62,10 @@ export async function sendAdminMessage(discord: Client | undefined, logger: Logg
   if (getApp().config.telegram.logErrorsToAdmin && getApp().telegram) {
     for (const admin of getApp().config.telegram.admins) {
       try {
-        await getApp().telegram.sendMessage(admin, message, true)
+        await getApp().telegram.sendMessage(admin, safeMessage, true)
       } catch (error) {
         if (error instanceof Error) {
-          logger.error(`Message "${message}" send to telegram admin ${admin} failed: ${error.message}`, error)
+          logger.error(`Message "${safeMessage}" send to telegram admin ${admin} failed: ${redact(error.message)}`, error)
         }
       }
     }

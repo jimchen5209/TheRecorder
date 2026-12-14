@@ -234,3 +234,24 @@ test('sendAdminMessage: one discord admin failing does not stop the others, then
     ['telegram', 'ta', 'boom', true]
   ])
 })
+
+test('S1-7: sendAdminMessage redacts tokens before sending to Discord and Telegram admins', async () => {
+  const { registerSecret } = require('../dist/Shared/Redact')
+  const dcToken = 'FakeDiscordTokenForDeliveryAdminRedact123'
+  const tgToken = '123456789:AAFakeTelegramTokenForDeliveryAdmin012345'
+  registerSecret(dcToken)
+  app.config.discord = { ...app.config.discord, logErrorsToAdmin: true, admins: ['a1'] }
+  app.config.telegram = { ...app.config.telegram, logErrorsToAdmin: true, admins: ['ta'] }
+  app.telegram = { sendMessage: async (id, text, markdown) => calls.push(['telegram', id, text, markdown]) }
+  const discord = {
+    getDMChannel: async (admin) => ({ id: `dm-${admin}` }),
+    createMessage: async (id, text) => calls.push(['discord', id, text])
+  }
+  await sendAdminMessage(discord, fakeLogger(), `failed with ${dcToken} and bot${tgToken}`)
+  assert.equal(calls.length, 2)
+  for (const [, , text] of calls) {
+    assert.ok(!text.includes(dcToken), `discord token leaked: ${text}`)
+    assert.ok(!text.includes(tgToken), `telegram token leaked: ${text}`)
+    assert.ok(text.includes('[redacted]'))
+  }
+})

@@ -177,3 +177,66 @@ test('S1-3: Fluxer.send reads upload file asynchronously without calling readFil
   assert.deepEqual(sent[0].body.files[0].data, payload)
   await assert.rejects(() => fluxer.send('ch-1', 'caption', { name: 'missing.mp3', path: 'temp/missing.mp3' }), { code: 'ENOENT' })
 })
+
+test('S1-7: Fluxer.sendAdminMessage redacts tokens', async () => {
+  const { stubApp } = require('./helpers')
+  const { registerSecret } = require('../dist/Shared/Redact')
+  const fxToken = 'FakeFluxerTokenForAdminMessageRedactTest123'
+  const tgToken = '123456789:AAFakeTelegramTokenForFluxerAdminTest0123'
+  registerSecret(fxToken)
+  stubApp()
+  const { Fluxer } = require('../dist/Fluxer/Fluxer')
+  const fluxer = new Fluxer({ id: 'main', enabled: true, origin: 'https://fluxer.example', botToken: fxToken, admins: ['f-admin'], logErrorsToAdmin: true, channels: [] })
+  const sent = []
+  fluxer.client = {
+    isReady: () => true,
+    users: { fetch: async () => ({ createDM: async () => ({ send: async (text) => sent.push(text) }) }) }
+  }
+  await fluxer.sendAdminMessage(`err ${fxToken} bot${tgToken}`)
+  assert.equal(sent.length, 1)
+  assert.ok(!sent[0].includes(fxToken))
+  assert.ok(!sent[0].includes(tgToken))
+  assert.ok(sent[0].includes('[redacted]'))
+})
+
+const fluxerUndici = (() => {
+  try {
+    const core = require.resolve('@fluxerjs/core')
+    const rest = require.resolve('@fluxerjs/rest', { paths: [core] })
+    return { fetch: require(require.resolve('undici', { paths: [rest] })).fetch, resolved: true }
+  } catch (error) {
+    return { fetch: globalThis.fetch, resolved: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+})()
+
+test(
+  fluxerUndici.resolved
+    ? 'S1-7: @fluxerjs/rest undici strips Authorization header on cross-origin 302 redirect'
+    : 'S1-7: fallback Node built-in fetch (could not resolve @fluxerjs/rest undici)',
+  async (t) => {
+    if (!fluxerUndici.resolved) {
+      t.skip(`Could not resolve undici from @fluxerjs/rest: ${fluxerUndici.reason}`)
+      return
+    }
+    const http = require('node:http')
+    const listen = (s) => new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s.address().port)))
+    const close = (s) => new Promise((resolve) => s.close(resolve))
+    let receivedAuth = 'not-called'
+    const serverB = http.createServer((req, res) => {
+      receivedAuth = req.headers.authorization
+      res.writeHead(200)
+      res.end('ok')
+    })
+    const portB = await listen(serverB)
+    t.after(() => close(serverB))
+    const serverA = http.createServer((_req, res) => {
+      res.writeHead(302, { location: `http://127.0.0.1:${portB}/target` })
+      res.end()
+    })
+    const portA = await listen(serverA)
+    t.after(() => close(serverA))
+    const res = await fluxerUndici.fetch(`http://127.0.0.1:${portA}/start`, { headers: { authorization: 'Bot FakeFluxerSecretForRedirectTest' } })
+    assert.equal(res.status, 200)
+    assert.equal(receivedAuth, undefined)
+  }
+)
