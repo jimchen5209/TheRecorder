@@ -1,4 +1,4 @@
-import { createWriteStream, existsSync as exists, mkdirSync as mkDir, type WriteStream } from 'node:fs'
+import { createWriteStream, existsSync as exists, mkdirSync as mkDir, renameSync, type WriteStream } from 'node:fs'
 import type { Readable } from 'node:stream'
 import { finished } from 'node:stream/promises'
 import dayjs from 'dayjs'
@@ -57,6 +57,7 @@ export class RecordSaver {
   private userMixers?: { [key: string]: LicsonMixer }
   private logger: Logger<ILogObj>
   private debug: boolean
+  private notifyAdmins?: (message: string) => unknown
 
   private mixed?: Output
   private perUser: { [user: string]: Output } = {}
@@ -65,10 +66,11 @@ export class RecordSaver {
   private usedPaths = new Set<string>()
 
   // mainLogger: the app's main logger; debug: config.logging.debug
-  constructor(channelConfig: RecordingChannel, mainLogger: Logger<ILogObj>, debug: boolean) {
+  constructor(channelConfig: RecordingChannel, mainLogger: Logger<ILogObj>, debug: boolean, notifyAdmins?: (message: string) => unknown) {
     this.channelConfig = channelConfig
     this.logger = mainLogger.getSubLogger({ name: 'RecordSaver', prefix: [`[${channelConfig.id}]`] })
     this.debug = debug
+    this.notifyAdmins = notifyAdmins
 
     // Whatever is in the folder stays: unsent recordings are not deleted (startup moves an earlier run's to temp/kept)
     mkDir(`temp/${this.channelConfig.storageKey}`, { recursive: true })
@@ -156,29 +158,50 @@ export class RecordSaver {
     }
   }
 
-  // Waits for every file of the segment; an unfinished or failed segment is never handed over
-  private async finish(segment: Segment, end: string): Promise<IRecordFile> {
+  private moveFailedFile(file: SegmentFile) {
+    if (!exists(file.path)) return
     try {
-      await Promise.all(segment.files.map((file) => file.done))
+      const dir = `temp/failed/${this.channelConfig.storageKey}`
+      mkDir(dir, { recursive: true })
+      renameSync(file.path, `${dir}/${file.name}`)
     } catch (error) {
-      this.logger.error(`Recording from ${segment.start} could not be finished, kept and not sent: ${error instanceof Error ? error.message : error}`)
-      throw error
+      this.logger.warn(`Failed to move broken per-user file ${file.path} to temp/failed: ${error instanceof Error ? error.message : error}`)
     }
-    const mixed = segment.files.find((file) => !file.user)
+  }
+
+  // Waits for every file of the segment; a failed mixed file fails the segment, while a failed per-user file is skipped and moved aside
+  private async finish(segment: Segment, end: string): Promise<IRecordFile> {
+    const results = await Promise.allSettled(segment.files.map((file) => file.done))
+    let mixed: SegmentFile | undefined
+    const readyPerUser: (SegmentFile & { user: string })[] = []
+    for (let i = 0; i < segment.files.length; i++) {
+      const file = segment.files[i]
+      const result = results[i]
+      if (!file.user) {
+        if (result.status === 'rejected') {
+          this.logger.error(`Recording from ${segment.start} could not be finished, kept and not sent: ${result.reason instanceof Error ? result.reason.message : result.reason}`)
+          throw result.reason
+        }
+        mixed = file
+      } else if (result.status === 'rejected') {
+        const reason = result.reason instanceof Error ? result.reason.message : String(result.reason)
+        this.logger.error(`Per-user recording for ${file.user} from ${segment.start} failed, skipped: ${reason}`)
+        this.moveFailedFile(file)
+        this.notifyAdmins?.(`${file.user} 的個人檔編碼失敗，已略過`)
+      } else {
+        readyPerUser.push(file as SegmentFile & { user: string })
+      }
+    }
     if (!mixed) throw new Error(`Recording from ${segment.start} has no mixed file`)
     const time = dayjs.tz(segment.start, TIME_FORMAT, this.channelConfig.timeZone)
-    this.logger.debug(`Record file from ${segment.start} to ${end}: ${segment.files.map((file) => file.path).join(', ')}`)
+    this.logger.debug(`Record file from ${segment.start} to ${end}: ${[mixed, ...readyPerUser].map((file) => file.path).join(', ')}`)
     return Object.freeze({
       start: segment.start,
       end,
       tags: Object.freeze([`#Date${time.format('YYYYMMDD')}`, `#Time${time.format('HHmm')}`, `#Year${time.format('YYYY')}`]),
       audioFilePath: mixed.path,
       audioFileName: mixed.name,
-      perUserFiles: Object.freeze(
-        segment.files
-          .filter((file): file is SegmentFile & { user: string } => file.user !== undefined)
-          .map((file) => Object.freeze({ user: file.user, audioFilePath: file.path, audioFileName: file.name, tag: `#User${file.user}` }))
-      )
+      perUserFiles: Object.freeze(readyPerUser.map((file) => Object.freeze({ user: file.user, audioFilePath: file.path, audioFileName: file.name, tag: `#User${file.user}` })))
     })
   }
 

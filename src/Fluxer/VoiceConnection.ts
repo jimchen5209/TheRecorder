@@ -71,7 +71,8 @@ export class FluxerVoice extends EventEmitter {
         logger: this.logger,
         debug: app.config.logging.debug,
         deliver: (file) => this.delivery.deliver(file),
-        announce: (message) => this.sendMessage(message)
+        announce: (message) => this.sendMessage(message),
+        notifyAdmins: (message) => this.sendAdminMessage(message)
       }
     )
   }

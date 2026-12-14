@@ -19,6 +19,8 @@ export interface RecordingSessionOptions {
   deliver: (file: IRecordFile) => Promise<unknown>
   // A message to the channel's destinations
   announce: (message: string) => Promise<unknown>
+  // Told when a per-user recording fails to encode
+  notifyAdmins?: (message: string) => unknown
 }
 
 // The recording lifecycle of one channel, shared by Discord and Fluxer: a segment every sendIntervalSecond, the rest
@@ -36,7 +38,7 @@ export class RecordingSession {
   constructor(channel: RecordingChannel, options: RecordingSessionOptions) {
     this.channel = channel
     this.options = options
-    this.recorder = new Recorder(channel, options.mainLogger, options.debug)
+    this.recorder = new Recorder(channel, options.mainLogger, options.debug, options.notifyAdmins)
     // Runs until close(), also while the channel is empty
     this.cleanupInterval = setInterval(() => this.cleanStale(), CLEANUP_EVERY_MS)
   }

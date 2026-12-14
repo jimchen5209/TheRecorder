@@ -205,3 +205,103 @@ test('an encoder that cannot start fails the session end', { skip }, async (t) =
   mixed.end()
   await assert.rejects(saver.endSession(), /ENOENT/)
 })
+
+test('S2-1: one per-user encode failure skips that user, moves failed file to temp/failed, notifies admin once, and delivers mixed + other users', async (t) => {
+  const tmp = useTempCwd()
+  t.after(() => tmp.cleanup())
+  const notified = []
+  const logs = []
+  const saver = new RecordSaver(channel({ id: 'c1', storageKey: 's21-one', timeZone: 'UTC' }), fakeLogger(logs), false, (msg) => notified.push(msg))
+
+  // Stub encode() with deterministic PassThrough streams so no real ffmpeg timing races occur
+  let mixedDone
+  let u1DoneReject
+  let u2Done
+  const mkMp3 = (done) => {
+    const s = new PassThrough()
+    s.done = done
+    return s
+  }
+  const streams = [
+    mkMp3(new Promise((r) => (mixedDone = r))),
+    mkMp3(new Promise((_r, rej) => (u1DoneReject = rej))),
+    mkMp3(new Promise((r) => (u2Done = r)))
+  ]
+  let idx = 0
+  saver.encode = () => streams[idx++]
+
+  const mixed = fakeMixer()
+  const u1 = fakeMixer()
+  const u2 = fakeMixer()
+  saver.setRecvMixer(mixed)
+  saver.setUserMixers({ u1, u2 })
+  saver.startSession()
+
+  streams[0].write('mixed-data')
+  streams[1].write('bad-u1-data')
+  streams[2].write('good-u2-data')
+  streams[0].end()
+  streams[1].end()
+  streams[2].end()
+
+  const endPromise = saver.endSession()
+  mixedDone()
+  u1DoneReject(new Error('u1 ffmpeg crashed'))
+  u2Done()
+
+  const record = await endPromise
+  assert.ok(fs.existsSync(record.audioFilePath), 'mixed file exists')
+  assert.deepEqual(
+    record.perUserFiles.map((f) => f.user),
+    ['u2'],
+    'failed user u1 excluded, healthy u2 kept'
+  )
+  assert.equal(notified.length, 1)
+  assert.match(notified[0], /u1 的個人檔編碼失敗，已略過/)
+  assert.ok(fs.existsSync('temp/failed/s21-one'), 'failed folder created')
+  const failedFiles = fs.readdirSync('temp/failed/s21-one')
+  assert.equal(failedFiles.length, 1)
+  assert.ok(failedFiles[0].startsWith('u1-'), `expected failed u1 file, got ${failedFiles}`)
+  assert.ok(!fs.readdirSync('temp/s21-one').some((f) => f.startsWith('u1-')), 'failed file removed from channel dir')
+})
+
+test('S2-1: all per-user files failing still delivers mixed file; mixed file failing still rejects', async (t) => {
+  const tmp = useTempCwd()
+  t.after(() => tmp.cleanup())
+  const notified = []
+  const saver = new RecordSaver(channel({ id: 'c1', storageKey: 's21-all', timeZone: 'UTC' }), fakeLogger(), false, (msg) => notified.push(msg))
+
+  const mkMp3 = (done) => {
+    const s = new PassThrough()
+    s.done = done
+    return s
+  }
+  const sMixed = mkMp3(Promise.resolve())
+  const sU1 = mkMp3(Promise.reject(new Error('u1 boom')))
+  sU1.done.catch(() => undefined)
+  const streams = [sMixed, sU1]
+  let idx = 0
+  saver.encode = () => streams[idx++]
+
+  saver.setRecvMixer(fakeMixer())
+  saver.setUserMixers({ u1: fakeMixer() })
+  saver.startSession()
+  sMixed.end('mix')
+  sU1.end('u1')
+
+  const record = await saver.endSession()
+  assert.ok(fs.existsSync(record.audioFilePath))
+  assert.deepEqual(record.perUserFiles, [])
+  assert.equal(notified.length, 1)
+
+  // Mixed failure must still reject
+  const saver2 = new RecordSaver(channel({ id: 'c1', storageKey: 's21-mixfail', timeZone: 'UTC' }), fakeLogger(), false)
+  const badMixed = mkMp3(Promise.reject(new Error('mixed boom')))
+  badMixed.done.catch(() => undefined)
+  saver2.encode = () => badMixed
+  saver2.setRecvMixer(fakeMixer())
+  saver2.setUserMixers({})
+  saver2.startSession()
+  badMixed.end('mix')
+  await assert.rejects(saver2.endSession(), /mixed boom/)
+})

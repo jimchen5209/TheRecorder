@@ -16,11 +16,11 @@ export class Recorder {
   private userSources: { [user: string]: Set<string> } = {}
 
   // mainLogger: the app's main logger; debug: config.logging.debug
-  constructor(channelConfig: RecordingChannel, mainLogger: Logger<ILogObj>, debug: boolean) {
+  constructor(channelConfig: RecordingChannel, mainLogger: Logger<ILogObj>, debug: boolean, notifyAdmins?: (message: string) => unknown) {
     this.channelConfig = channelConfig
     this.logger = mainLogger.getSubLogger({ name: 'Recorder', prefix: [`[${channelConfig.id}]`] })
 
-    this._saver = new RecordSaver(channelConfig, mainLogger, debug)
+    this._saver = new RecordSaver(channelConfig, mainLogger, debug, notifyAdmins)
   }
   // sourceId tells apart one user's streams (Fluxer: one per connection and track); Discord has one per user
   public storeBuffer(data: Buffer, user: string, sourceId = user) {
