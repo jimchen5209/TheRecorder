@@ -123,7 +123,7 @@ export class DiscordVoice extends EventEmitter {
   }
 
   private sendMessage(message: string) {
-    return this.delivery.sendMessage(message)
+    return this.delivery.sendMessage(message).catch((error) => this.logger.error(`Message "${message}" failed to send:`, error))
   }
 
   private sendAdminMessage(message: string) {

@@ -141,3 +141,23 @@ for (const [name, make, stop] of voices) {
     assert.deepEqual(adminMessages, name === 'FluxerVoice' ? ['Failed to send S.mp3 after 3 attempts'] : [])
   })
 }
+
+test('S1-5: DiscordVoice.sendMessage catches Discord destination failures without unhandledRejection', async () => {
+  const logs = []
+  app.discord = {
+    sendMessage: async () => {
+      throw new Error('Missing Permissions')
+    },
+    sendFile: async () => undefined
+  }
+  const discordDestConfig = channel({ fileDest: [{ type: 'discord', id: 'd1', sendAll: true, sendPerUser: false }] })
+  const client = { user: { id: 'bot' }, getChannel: () => ({ voiceMembers: [] }), voiceConnections: { find: () => undefined }, leaveVoiceChannel: () => undefined }
+  const voice = new DiscordVoice(client, discordDestConfig, fakeLogger(logs))
+  stopTimers(voice)
+
+  voice.sendMessage('No user in the channel, pausing...')
+  await new Promise(setImmediate)
+
+  assert.deepEqual(unhandled, [], 'must not emit unhandledRejection')
+  assert.ok(logs.some(([level]) => level === 'error'), 'failure must be logged on channel logger')
+})
