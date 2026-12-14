@@ -152,7 +152,7 @@ export class Delivery {
         job.lastError = redact(lastResult.error instanceof Error ? lastResult.error.message : String(lastResult.error))
         job.nextRetryAt = now + INITIAL_SCHEDULED_RETRY_MS
         outbox.persist(job)
-        this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; 將自動重試`)
+        this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; will retry automatically`)
         return lastResult
       } finally {
         outbox.release(id)
@@ -168,7 +168,7 @@ export class Delivery {
       } catch (error) {
         this.logger.error(`Error sending ${file.audioFileName} (attempt ${attempt}/${MAX_ATTEMPTS}):`, error)
         if (attempt === MAX_ATTEMPTS) {
-          this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; 將自動重試`)
+          this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; will retry automatically`)
           return { ok: false, error }
         }
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
@@ -210,7 +210,7 @@ export class Delivery {
         for (const { caption, ...upload } of files) {
           const key = `${dk}|${upload.name}`
           if (sent.has(key)) continue
-          if (isRetry) this.logger.info(`重送時沒有該檔案的送出紀錄 (${key})`)
+          if (isRetry) this.logger.info(`Resending ${key}: no prior delivery record found`)
           this.logger.info(`Sending ${upload.name} of ${channelId} to ${describe(dest)}`)
           await sink.sendFile(dest.id, caption, upload)
           sent.add(key)

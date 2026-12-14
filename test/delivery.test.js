@@ -103,7 +103,7 @@ test('deliver: a failure is retried 3 times 5 s apart, then admins are told, the
   const settled = await result
   assert.equal(settled.ok, false)
   assert.match(settled.error.message, /telegram down/)
-  assert.deepEqual(notified, ['Failed to send a.mp3 after 3 attempts; 將自動重試'])
+  assert.deepEqual(notified, ['Failed to send a.mp3 after 3 attempts; will retry automatically'])
   assert.deepEqual(files(), ['a.mp3', 'u1-a.mp3'])
 })
 

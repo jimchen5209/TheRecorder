@@ -257,7 +257,7 @@ test('S2-1: one per-user encode failure skips that user, moves failed file to te
     'failed user u1 excluded, healthy u2 kept'
   )
   assert.equal(notified.length, 1)
-  assert.match(notified[0], /u1 的個人檔編碼失敗，已略過/)
+  assert.match(notified[0], /Per-user recording for u1 failed to encode and was skipped/)
   assert.ok(fs.existsSync('temp/failed/s21-one'), 'failed folder created')
   const failedFiles = fs.readdirSync('temp/failed/s21-one')
   assert.equal(failedFiles.length, 1)

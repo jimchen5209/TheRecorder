@@ -73,7 +73,7 @@ export function watchDiskSpace(
       const s = stats()
       const pendingMb = (s.pending.bytes / (1024 * 1024)).toFixed(2)
       const failedMb = (s.failed.bytes / (1024 * 1024)).toFixed(2)
-      message += ` (待送 ${s.pending.count} 份 / ${pendingMb} MB，失敗 ${s.failed.count} 份 / ${failedMb} MB)`
+      message += ` (pending: ${s.pending.count} / ${pendingMb} MB, failed: ${s.failed.count} / ${failedMb} MB)`
     }
     logger.warn(message)
     notify(message)

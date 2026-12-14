@@ -113,7 +113,7 @@ export class Fluxer {
           return
         }
         if (failedOnce) {
-          await Destinations.sendAdminMessage(getApp().discord?.client, this.logger, `Fluxer 實例 ${this.instance.id} 已連上`)
+          await Destinations.sendAdminMessage(getApp().discord?.client, this.logger, `Fluxer instance ${this.instance.id} connected`)
         }
         return
       } catch (error) {
@@ -124,7 +124,7 @@ export class Fluxer {
         const now = Date.now()
         if (now - lastNotifyAt >= START_NOTIFY_INTERVAL_MS) {
           lastNotifyAt = now
-          await Destinations.sendAdminMessage(getApp().discord?.client, this.logger, `Fluxer 實例 ${this.instance.id} 啟動失敗，將重試: ${message}`)
+          await Destinations.sendAdminMessage(getApp().discord?.client, this.logger, `Fluxer instance ${this.instance.id} failed to start, will retry: ${message}`)
         }
         if (this.retryStopped) return
         const waitMs = Math.round(delayMs * (0.8 + Math.random() * 0.4))

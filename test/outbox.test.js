@@ -503,9 +503,9 @@ test('S4-12: startup summary reports N jobs and X MB; silent when none pending',
   const s1 = outboxWithJob.recoverAll()
   assert.equal(s1.pending.count, 1)
   const text = outboxWithJob.formatStartupSummary(s1)
-  assert.match(text, /1 份錄音/)
+  assert.match(text, /1 recording/)
   assert.match(text, /MB/)
-  assert.match(text, /正在重送/)
+  assert.match(text, /queued for resend/)
 })
 
 test('S4-13: watchDiskSpace notifies once below threshold with pending and failed counts, then again after recovery', (t) => {
@@ -530,8 +530,8 @@ test('S4-13: watchDiskSpace notifies once below threshold with pending and faile
   t.mock.timers.tick(1000)
   t.mock.timers.tick(1000)
   assert.equal(notified.length, 1)
-  assert.match(notified[0], /待送 3 份/)
-  assert.match(notified[0], /失敗 1 份/)
+  assert.match(notified[0], /pending: 3/)
+  assert.match(notified[0], /failed: 1/)
 
   watch.minFreeBytes = 0
   t.mock.timers.tick(1000)

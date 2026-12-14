@@ -301,7 +301,7 @@ test('S1-1: Fluxer.startWithRetry backs off 5s then 10s, succeeds on 3rd attempt
   await done
   assert.equal(calls, 3)
   assert.equal(adminMessages.length, 2)
-  assert.match(adminMessages[1], /Fluxer 實例 main 已連上/)
+  assert.match(adminMessages[1], /Fluxer instance main connected/)
 })
 
 test('S1-1: Fluxer.disconnect aborts startWithRetry backoff with no leftover timers', async (t) => {

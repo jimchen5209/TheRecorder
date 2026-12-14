@@ -110,7 +110,7 @@ for (const [name, make, stop] of voices) {
     stopTimers(voice)
     assert.equal(uploads, 3)
     assert.ok(fs.existsSync(file.audioFilePath))
-    assert.deepEqual(adminMessages, ['Failed to send S.mp3 after 3 attempts; 將自動重試'])
+    assert.deepEqual(adminMessages, ['Failed to send S.mp3 after 3 attempts; will retry automatically'])
     assert.deepEqual(unhandled, [])
   })
 
@@ -138,7 +138,7 @@ for (const [name, make, stop] of voices) {
     assert.equal(voice.recording.pending.size, 0, 'a failed rest does not hold up shutdown')
     assert.deepEqual(unhandled, [])
     // Discord only tells admins while recording; Fluxer also after the session ended
-    assert.deepEqual(adminMessages, name === 'FluxerVoice' ? ['Failed to send S.mp3 after 3 attempts; 將自動重試'] : [])
+    assert.deepEqual(adminMessages, name === 'FluxerVoice' ? ['Failed to send S.mp3 after 3 attempts; will retry automatically'] : [])
   })
 }
 

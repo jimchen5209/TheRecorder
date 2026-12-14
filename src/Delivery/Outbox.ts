@@ -253,7 +253,7 @@ export class Outbox {
   public formatStartupSummary(stats: OutboxStats): string | undefined {
     if (stats.pending.count === 0) return undefined
     const mb = (stats.pending.bytes / (1024 * 1024)).toFixed(2)
-    return `${stats.pending.count} 份錄音（共 ${mb} MB）來自上次執行，正在重送`
+    return `${stats.pending.count} recording${stats.pending.count > 1 ? 's' : ''} (${mb} MB) from previous run queued for resend`
   }
 
   public start() {
@@ -374,7 +374,7 @@ export class Outbox {
     if (result.ok) {
       this.completeJob(job)
       if (hadPreviousFailure) {
-        await this.notifyJobAdmins(job, `錄音 ${job.audioFileName} 重送成功`)
+        await this.notifyJobAdmins(job, `Recording ${job.audioFileName} resent successfully`)
       }
       return
     }
@@ -429,7 +429,7 @@ export class Outbox {
     writeJobAtomic(`${failedDir}/${job.jobFileName ?? job.audioFileName}${JOB_SUFFIX}`, job)
 
     const deleteDate = new Date(now + FAILED_RETENTION_MS).toISOString().slice(0, 10)
-    const notice = `頻道 ${job.channelId} 錄音 ${job.audioFileName} 無法送出（${safeReason}），已移至 ${failedDir}/，預計刪除日期：${deleteDate}`
+    const notice = `Channel ${job.channelId} recording ${job.audioFileName} permanently failed (${safeReason}); moved to ${failedDir}/, scheduled for deletion on ${deleteDate}`
     this.logger.error(notice)
     await this.notifyJobAdmins(job, notice)
   }

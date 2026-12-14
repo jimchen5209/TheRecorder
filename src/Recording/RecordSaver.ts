@@ -187,7 +187,7 @@ export class RecordSaver {
         const reason = result.reason instanceof Error ? result.reason.message : String(result.reason)
         this.logger.error(`Per-user recording for ${file.user} from ${segment.start} failed, skipped: ${reason}`)
         this.moveFailedFile(file)
-        this.notifyAdmins?.(`${file.user} 的個人檔編碼失敗，已略過`)
+        this.notifyAdmins?.(`Per-user recording for ${file.user} failed to encode and was skipped`)
       } else {
         readyPerUser.push(file as SegmentFile & { user: string })
       }
