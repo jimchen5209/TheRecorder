@@ -123,3 +123,24 @@ test('a returning user gets a new per-user mixer and file, and a new source in t
   assert.notEqual(live[0], oldSource)
   assert.ok(users.u2, 'the user who stayed keeps recording')
 })
+
+test('S1-6: endSource ends the active source (skipping an ended old source) and does not throw when none is open', (t) => {
+  const recorder = started()
+  t.after(() => recorder.stop())
+  // Keep s2 open so ending s1 does not end the whole user
+  recorder.storeBuffer(tone(50), 'u1', 's1')
+  recorder.storeBuffer(tone(50), 'u1', 's2')
+  recorder.endSource('u1', 's1')
+  recorder.storeBuffer(tone(50), 'u1', 's1')
+
+  const { recv, users } = mixers(recorder)
+  assert.equal(recv.getSources('s1').length, 2, 'expected [ended, active] in recvMixer')
+  assert.equal(users.u1.getSources('s1').length, 2, 'expected [ended, active] in userMixer')
+
+  recorder.endSource('u1', 's1')
+  assert.ok(recv.getSources('s1').every((s) => s.stream.writableEnded), 'active recvMixer source must be ended')
+  assert.ok(users.u1.getSources('s1').every((s) => s.stream.writableEnded), 'active userMixer source must be ended')
+
+  assert.doesNotThrow(() => recorder.endSource('u1', 's1'))
+  assert.doesNotThrow(() => recorder.endSource('u1', 'unknown-source'))
+})

@@ -2,7 +2,8 @@
 // No network: TrackReceiver gets a fake track fed with Opus packets encoded here from a synthetic tone.
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { fakeLogger, tone } = require('./helpers')
+const { fakeLogger, tone, stubApp } = require('./helpers')
+const app = stubApp()
 
 const { VoicePresenceTracker } = require('../dist/Fluxer/Presence')
 const { isTrustedEndpoint } = require('../dist/Fluxer/Discovery')
@@ -153,10 +154,9 @@ test('TrackReceiver: a timestamp slightly behind the last is not logged as a hug
 
 test('S1-3: Fluxer.send reads upload file asynchronously without calling readFileSync and rejects on ENOENT', async (t) => {
   const fs = require('node:fs')
-  const { stubApp, useTempCwd } = require('./helpers')
+  const { useTempCwd } = require('./helpers')
   const tmp = useTempCwd()
   t.after(() => tmp.cleanup())
-  stubApp()
   const { Fluxer } = require('../dist/Fluxer/Fluxer')
   const fluxer = new Fluxer({ id: 'main', enabled: true, origin: 'https://fluxer.example', botToken: 'fake-token', admins: [], logErrorsToAdmin: false, channels: [] })
   const sent = []
@@ -179,12 +179,10 @@ test('S1-3: Fluxer.send reads upload file asynchronously without calling readFil
 })
 
 test('S1-7: Fluxer.sendAdminMessage redacts tokens', async () => {
-  const { stubApp } = require('./helpers')
   const { registerSecret } = require('../dist/Shared/Redact')
   const fxToken = 'FakeFluxerTokenForAdminMessageRedactTest123'
   const tgToken = '123456789:AAFakeTelegramTokenForFluxerAdminTest0123'
   registerSecret(fxToken)
-  stubApp()
   const { Fluxer } = require('../dist/Fluxer/Fluxer')
   const fluxer = new Fluxer({ id: 'main', enabled: true, origin: 'https://fluxer.example', botToken: fxToken, admins: ['f-admin'], logErrorsToAdmin: true, channels: [] })
   const sent = []
@@ -240,3 +238,109 @@ test(
     assert.equal(receivedAuth, undefined)
   }
 )
+
+function setupFluxerRetry(t) {
+  const { registerSecret } = require('../dist/Shared/Redact')
+  const fxToken = 'FakeFluxerStartupSecretToken1234567890'
+  const tgToken = '123456789:AAFakeTelegramTokenForFluxerStartTest0123'
+  registerSecret(fxToken)
+  const adminMessages = []
+  const fakeDiscord = {
+    getDMChannel: async () => ({ id: 'dm-1' }),
+    createMessage: async (_id, text) => adminMessages.push(text)
+  }
+  const prevDiscord = app.discord
+  const prevConfig = app.config
+  app.config = {
+    logging: { debug: false, raw: false },
+    discord: { token: 'dc-token', channels: [], admins: ['admin-1'], logErrorsToAdmin: true },
+    telegram: { token: tgToken, admins: [], logErrorsToAdmin: false, baseApiUrl: undefined },
+    fluxer: []
+  }
+  app.discord = { client: fakeDiscord }
+  const { Fluxer } = require('../dist/Fluxer/Fluxer')
+  const fluxer = new Fluxer({ id: 'main', enabled: true, origin: 'https://fluxer.example', botToken: fxToken, admins: ['f-admin'], logErrorsToAdmin: true, channels: [] })
+  t.after(async () => {
+    await fluxer.disconnect()
+    app.discord = prevDiscord
+    app.config = prevConfig
+  })
+  return { fluxer, adminMessages, fxToken, tgToken }
+}
+
+async function flushMicrotasks(n = 10) {
+  for (let i = 0; i < n; i++) await Promise.resolve()
+}
+
+test('S1-1: Fluxer.startWithRetry backs off 5s then 10s, succeeds on 3rd attempt, notifies once on failure and recovery without tokens', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  t.mock.method(Math, 'random', () => 0.5)
+  const { fluxer, adminMessages, fxToken, tgToken } = setupFluxerRetry(t)
+  let calls = 0
+  fluxer.start = async () => {
+    calls++
+    if (calls < 3) throw new Error(`connect failed with ${fxToken} and bot${tgToken}`)
+  }
+  const done = fluxer.startWithRetry()
+  await flushMicrotasks()
+  assert.equal(calls, 1)
+  assert.equal(adminMessages.length, 1)
+  assert.ok(!adminMessages[0].includes(fxToken))
+  assert.ok(!adminMessages[0].includes(tgToken))
+  t.mock.timers.tick(4999)
+  await flushMicrotasks()
+  assert.equal(calls, 1)
+  t.mock.timers.tick(1)
+  await flushMicrotasks()
+  assert.equal(calls, 2)
+  assert.equal(adminMessages.length, 1)
+  t.mock.timers.tick(9999)
+  await flushMicrotasks()
+  assert.equal(calls, 2)
+  t.mock.timers.tick(1)
+  await done
+  assert.equal(calls, 3)
+  assert.equal(adminMessages.length, 2)
+  assert.match(adminMessages[1], /Fluxer 實例 main 已連上/)
+})
+
+test('S1-1: Fluxer.disconnect aborts startWithRetry backoff with no leftover timers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  t.mock.method(Math, 'random', () => 0.5)
+  const { fluxer } = setupFluxerRetry(t)
+  let calls = 0
+  fluxer.start = async () => {
+    calls++
+    throw new Error('offline')
+  }
+  const done = fluxer.startWithRetry()
+  await flushMicrotasks()
+  assert.equal(calls, 1)
+  await fluxer.disconnect()
+  await done
+  t.mock.timers.tick(10 * 60 * 1000)
+  await flushMicrotasks()
+  assert.equal(calls, 1)
+})
+
+test('S1-1: Fluxer.startWithRetry re-notifies admin at most once per 60 minutes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  t.mock.method(Math, 'random', () => 0.5)
+  const { fluxer, adminMessages } = setupFluxerRetry(t)
+  fluxer.start = async () => {
+    throw new Error('still down')
+  }
+  const done = fluxer.startWithRetry()
+  await flushMicrotasks()
+  assert.equal(adminMessages.length, 1)
+  for (let i = 0; i < 12; i++) {
+    t.mock.timers.tick(5 * 60 * 1000 - 10_000)
+    await flushMicrotasks()
+  }
+  assert.equal(adminMessages.length, 1)
+  t.mock.timers.tick(10 * 60 * 1000)
+  await flushMicrotasks()
+  assert.equal(adminMessages.length, 2)
+  await fluxer.disconnect()
+  await done
+})

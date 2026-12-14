@@ -339,3 +339,45 @@ test('S1-7: README warns against DEBUG=node-telegram-bot-api* and DEBUG=* in pro
   assert.match(readme, /DEBUG=node-telegram-bot-api\*/)
   assert.match(readme, /DEBUG=\*/)
 })
+
+test('S1-4: Config rejects duplicate channel id in a Fluxer instance with exit 78 and no token leak', (t) => {
+  const file = valid()
+  file.discord.token = ''
+  file.fluxer = [
+    {
+      id: 'main',
+      enabled: true,
+      origin: 'https://fluxer.example',
+      botToken: 'fluxer-dup-secret',
+      channels: [
+        { ...channel, id: '123', guildId: 'g1' },
+        { ...channel, id: '456', guildId: 'g1' },
+        { ...channel, id: '123', guildId: 'g2' }
+      ]
+    }
+  ]
+  const { exit, records } = load(t, file)
+  assert.equal(exit, 78)
+  const problems = fatal(records).join('\n')
+  assert.ok(problems.includes('fluxer[0].channels[2].id "123" is used twice'), problems)
+  assert.ok(!JSON.stringify(records).includes('fluxer-dup-secret'))
+})
+
+test('S1-4: Config rejects duplicate channel id in Discord when enabled', (t) => {
+  const file = valid()
+  file.discord.channels = [{ ...channel, id: 'c1' }, { ...channel, id: 'c1' }]
+  const { exit, records } = load(t, file)
+  assert.equal(exit, 78)
+  assert.ok(fatal(records).join('\n').includes('discord.channels[1].id "c1" is used twice'))
+  assert.ok(!JSON.stringify(records).includes('discord-secret'))
+})
+
+test('S1-4: Config allows same channel id across different instances', (t) => {
+  const file = valid()
+  file.discord.channels = [{ ...channel, id: '123' }, { ...channel, id: '456' }]
+  file.fluxer = [
+    { id: 'inst-a', enabled: true, origin: 'https://a.example', botToken: 'tok-a', channels: [{ ...channel, id: '123', guildId: 'g1' }] },
+    { id: 'inst-b', enabled: true, origin: 'https://b.example', botToken: 'tok-b', channels: [{ ...channel, id: '123', guildId: 'g2' }] }
+  ]
+  assert.equal(load(t, file).exit, undefined)
+})

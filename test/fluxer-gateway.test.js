@@ -388,3 +388,12 @@ test('Fluxer: sending while not connected fails; admin messages then do nothing'
   await fluxer.sendAdminMessage('hi')
   await fluxer.disconnect()
 })
+
+test('S1-2: patched @fluxerjs/ws WebSocketShard.destroy() closes with 1000 and not 4000', () => {
+  const corePath = require.resolve('@fluxerjs/core')
+  const wsPath = require.resolve('@fluxerjs/ws', { paths: [corePath] })
+  const { WebSocketShard } = require(wsPath)
+  const source = WebSocketShard.prototype.destroy.toString()
+  assert.ok(source.includes('close(1e3)'), `expected destroy() to call close(1e3):\n${source}`)
+  assert.ok(!source.includes('close(4e3)'), `destroy() must not call close(4e3):\n${source}`)
+})
