@@ -185,3 +185,96 @@ test('loop: speech in 20 ms packets with pauses comes out whole, nothing left be
   await tick(500)
   assert.equal(frames.slice(before).filter(loud).length, 6, '300 ms of packets: six frames')
 })
+
+// Sample-exact drain tests for the mixer loop (append to test/mixer.test.js; uses running(), loud, samples, AbortStream, tone from there)
+// A ramp, so order and alignment can be checked: stereo frame k carries 1000 + (k % 20000) on both channels
+const ramp = (from, ms) => {
+  const n = Math.round((ms * 48000) / 1000)
+  const buf = Buffer.alloc(n * 4)
+  for (let k = 0; k < n; k++) {
+    const v = 1000 + ((from + k) % 20000)
+    buf.writeInt16LE(v, k * 4)
+    buf.writeInt16LE(v, k * 4 + 2)
+  }
+  return { buf, next: from + n, n }
+}
+// Everything the mixer pushed after `before`, left channel, zeros dropped
+const voiced = (frames, before) => frames.slice(before).flatMap((f) => samples(f).filter((_, i) => i % 2 === 0)).filter((v) => v !== 0)
+const checkRamp = (got, total) => {
+  assert.equal(got.length, total, `all ${total} samples come out, got ${got.length}`)
+  got.forEach((v, k) => assert.ok(Math.abs(v - (1000 + (k % 20000))) <= 2, `sample ${k}: ${v}`))
+}
+
+test('loop (drain): speech running out mid-utterance, not a multiple of 0.4 s, comes out whole and in order', async (t) => {
+  const { mixer, frames, tick } = running(t)
+  const stream = new AbortStream(64 * 1000 * 8, 64 * 1000 * 4)
+  mixer.addSource(stream, 'u1')
+  const before = frames.length
+  let pos = 0
+  for (let i = 0; i < 15; i++) {
+    const r = ramp(pos, i === 14 ? 30 : 50) // 14 x 50 ms + 30 ms = 730 ms
+    pos = r.next
+    stream.write(r.buf)
+    await tick(50)
+  }
+  await tick(1000)
+  const got = voiced(frames, before)
+  // Whole 50 ms frames only: under 50 ms may wait in the source until it ends
+  assert.equal(got.length, pos - (pos % 2400), 'everything but a sub-frame remainder is out')
+  got.forEach((v, k) => assert.ok(Math.abs(v - (1000 + (k % 20000))) <= 2, `sample ${k}: ${v}`))
+  stream.end()
+  await tick(500)
+  const all = voiced(frames, before)
+  assert.equal(all.length, pos, 'the remainder comes out when the source ends')
+  all.forEach((v, k) => assert.ok(Math.abs(v - (1000 + (k % 20000))) <= 2, `sample ${k}: ${v}`))
+})
+
+test('loop (drain): a 100 ms utterance drains after 4 stalled frames, not before', async (t) => {
+  const { mixer, frames, tick } = running(t)
+  const stream = new AbortStream(64 * 1000 * 8, 64 * 1000 * 4)
+  mixer.addSource(stream, 'u1')
+  const before = frames.length
+  const r = ramp(0, 100)
+  stream.write(r.buf)
+  let ticks = 0
+  while (voiced(frames, before).length === 0 && ticks < 20) {
+    await tick(50)
+    ticks++
+  }
+  assert.ok(ticks >= 3 && ticks <= 6, `drained after ${ticks} ticks of 50 ms, not at once and not much later`)
+  await tick(500)
+  checkRamp(voiced(frames, before), r.n)
+})
+
+test('loop (drain): a 150 ms jitter gap does not split the utterance or insert silence', async (t) => {
+  const { mixer, frames, tick } = running(t)
+  const stream = new AbortStream(64 * 1000 * 8, 64 * 1000 * 4)
+  mixer.addSource(stream, 'u1')
+  const before = frames.length
+  const a = ramp(0, 300)
+  stream.write(a.buf)
+  await tick(150)
+  const b = ramp(a.next, 300)
+  stream.write(b.buf)
+  await tick(1500)
+  const got = voiced(frames, before)
+  checkRamp(got, a.n + b.n)
+  const out = frames.slice(before)
+  const first = out.findIndex(loud)
+  const last = out.length - 1 - [...out].reverse().findIndex(loud)
+  assert.ok(out.slice(first, last + 1).every((f) => samples(f).some((v) => v !== 0)), 'no silent frame inside the utterance')
+})
+
+test('loop (drain): a 400 ms gap drains the first part, the second follows, order kept', async (t) => {
+  const { mixer, frames, tick } = running(t)
+  const stream = new AbortStream(64 * 1000 * 8, 64 * 1000 * 4)
+  mixer.addSource(stream, 'u1')
+  const before = frames.length
+  const a = ramp(0, 300)
+  stream.write(a.buf)
+  await tick(400)
+  const b = ramp(a.next, 300)
+  stream.write(b.buf)
+  await tick(1500)
+  checkRamp(voiced(frames, before), a.n + b.n)
+})
