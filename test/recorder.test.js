@@ -124,7 +124,8 @@ test('a returning user gets a new per-user mixer and file, and a new source in t
   assert.ok(users.u2, 'the user who stayed keeps recording')
 })
 
-test('S1-6: endSource ends the active source (skipping an ended old source) and does not throw when none is open', (t) => {
+// Ensures endSource targets the active source when a previously ended source with the same sourceId is still draining
+test('endSource: ends the active source (skipping an ended old source) and does not throw when none is open', (t) => {
   const recorder = started()
   t.after(() => recorder.stop())
   // Keep s2 open so ending s1 does not end the whole user

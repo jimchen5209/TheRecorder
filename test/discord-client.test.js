@@ -91,7 +91,8 @@ test('as a destination: a message, or a file as an attachment with the caption',
   assert.equal(client.messages[1][1].attachments[0].file.toString(), 'mp3')
 })
 
-test('S1-3: sendFile reads the upload file asynchronously without calling readFileSync and rejects on ENOENT', async (t) => {
+// Ensures large recording uploads read from disk asynchronously without blocking the event loop and propagate ENOENT
+test('sendFile: reads the upload file asynchronously without calling readFileSync and rejects on ENOENT', async (t) => {
   const { discord, client } = setup(t)
   const fs = require('node:fs')
   const payload = Buffer.from([0x49, 0x44, 0x33, 0x01, 0x02, 0x03])

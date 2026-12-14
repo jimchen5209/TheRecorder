@@ -206,7 +206,8 @@ test('an encoder that cannot start fails the session end', { skip }, async (t) =
   await assert.rejects(saver.endSession(), /ENOENT/)
 })
 
-test('S2-1: one per-user encode failure skips that user, moves failed file to temp/failed, notifies admin once, and delivers mixed + other users', async (t) => {
+// Isolates a single user's encoder failure: skips that user, moves their broken file to temp/failed, notifies admins once, and delivers the rest
+test('RecordSaver: one per-user encode failure skips that user, moves failed file to temp/failed, notifies admin once, and delivers mixed + other users', async (t) => {
   const tmp = useTempCwd()
   t.after(() => tmp.cleanup())
   const notified = []
@@ -265,7 +266,8 @@ test('S2-1: one per-user encode failure skips that user, moves failed file to te
   assert.ok(!fs.readdirSync('temp/s21-one').some((f) => f.startsWith('u1-')), 'failed file removed from channel dir')
 })
 
-test('S2-1: all per-user files failing still delivers mixed file; mixed file failing still rejects', async (t) => {
+// Ensures mixed recording still delivers when every per-user encoder fails, while a mixed encoder failure still rejects the segment
+test('RecordSaver: all per-user files failing still delivers mixed file; mixed file failing still rejects', async (t) => {
   const tmp = useTempCwd()
   t.after(() => tmp.cleanup())
   const notified = []

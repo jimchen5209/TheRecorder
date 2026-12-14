@@ -1,4 +1,4 @@
-// Outbox (S4): durable job files, crash-safe idempotent resend across restarts, orphan recovery,
+// Outbox: durable job files, crash-safe idempotent resend across restarts, orphan recovery,
 // backoff schedule, permanent failure isolation, 7-day failed/kept cleanup, concurrency mutex, and disk stats.
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -78,7 +78,8 @@ function setupEnv(t, { discordChannels = [makeChannel()], fluxer = [] } = {}) {
   return { tmp, logs, adminMessages, uploads, logger }
 }
 
-test('S4-1: job file exists with state=pending after segment completes and before first upload runs', async (t) => {
+// Guards crash safety between encoding and upload: a pending job must exist on disk before the first network call
+test('Outbox: job file exists with state=pending after segment completes and before first upload runs', async (t) => {
   const { logger } = setupEnv(t)
   const { Outbox } = require('../dist/Delivery/Outbox')
   const { Delivery } = require('../dist/Delivery/Delivery')
@@ -103,7 +104,8 @@ test('S4-1: job file exists with state=pending after segment completes and befor
   assert.ok(!fs.existsSync(seg.audioFilePath), 'audio file removed after completion')
 })
 
-test('S4-2: sent persists immediately after each upload; restart resends only unsent files', async (t) => {
+// Verifies partial progress survives a restart: each uploaded file is recorded immediately so only unsent files retry
+test('Outbox: sent persists immediately after each upload; restart resends only unsent files', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-10T12:00:00.000Z') })
   const { logger, uploads } = setupEnv(t)
   const { Outbox } = require('../dist/Delivery/Outbox')
@@ -153,7 +155,8 @@ test('S4-2: sent persists immediately after each upload; restart resends only un
   assert.deepEqual(fs.readdirSync('temp/c1'), [], 'all files and job removed after resend')
 })
 
-test('S4-3: crash after state=done cleans up files on restart without re-uploading', async (t) => {
+// Verifies crash recovery after all uploads finish: a job already marked done is cleaned up without re-uploading
+test('Outbox: crash after state=done cleans up files on restart without re-uploading', async (t) => {
   const { logger, uploads } = setupEnv(t)
   const { Outbox } = require('../dist/Delivery/Outbox')
   const seg = makeSegment('c1')
@@ -187,7 +190,8 @@ test('S4-3: crash after state=done cleans up files on restart without re-uploadi
   assert.deepEqual(fs.readdirSync('temp/c1'), [], 'audio and job files cleaned up')
 })
 
-test('S4-4: orphan mp3 recovery parses dashed usernames, -2 suffixes, groups correctly, sets end from mtime, adds #Recovered', async (t) => {
+// Verifies crash-time orphan .mp3 files are parsed from the trailing timestamp, grouped with collision suffixes, and tagged #Recovered
+test('Outbox: orphan mp3 recovery parses dashed usernames, -2 suffixes, groups correctly, sets end from mtime, adds #Recovered', async (t) => {
   const { logger, uploads } = setupEnv(t, {
     discordChannels: [],
     fluxer: [
@@ -242,7 +246,8 @@ test('S4-4: orphan mp3 recovery parses dashed usernames, -2 suffixes, groups cor
   assert.ok(uploads.every(([, , , cap]) => cap.includes('#Recovered')))
 })
 
-test('S4-5: 0-byte orphan files are deleted and all-empty groups create no job', async (t) => {
+// Ensures empty recordings left by interrupted encoders are discarded rather than queued for upload
+test('Outbox: 0-byte orphan files are deleted and all-empty groups create no job', async (t) => {
   const { logger } = setupEnv(t)
   const { Outbox } = require('../dist/Delivery/Outbox')
   fs.mkdirSync('temp/c1', { recursive: true })
@@ -256,7 +261,8 @@ test('S4-5: 0-byte orphan files are deleted and all-empty groups create no job',
   assert.deepEqual(fs.readdirSync('temp/c1'), [], '0-byte files deleted and no job created')
 })
 
-test('S4-6: recording for a channel removed from config moves to temp/failed and notifies admin once', async (t) => {
+// Ensures recordings for channels deleted from config are quarantined in temp/failed/ instead of retrying forever
+test('Outbox: recording for a channel removed from config moves to temp/failed and notifies admin once', async (t) => {
   const { logger, adminMessages } = setupEnv(t, { discordChannels: [] })
   const { Outbox } = require('../dist/Delivery/Outbox')
   makeSegment('removed-chan')
@@ -271,7 +277,8 @@ test('S4-6: recording for a channel removed from config moves to temp/failed and
   assert.equal(adminMessages.filter(([target]) => target === 'telegram').length, 1)
 })
 
-test('S4-7: backoff schedule is 1m, 5m, 15m, 1h, then hourly; restart runs immediately and preserves attempts', async (t) => {
+// Verifies the scheduled retry backoff (1m, 5m, 15m, 1h, hourly) and immediate first pass after restart while keeping attempts
+test('Outbox: backoff schedule is 1m, 5m, 15m, 1h, then hourly; restart runs immediately and preserves attempts', async (t) => {
   const startNow = Date.parse('2026-12-10T12:00:00.000Z')
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
   const { logger } = setupEnv(t)
@@ -339,7 +346,8 @@ test('S4-7: backoff schedule is 1m, 5m, 15m, 1h, then hourly; restart runs immed
   assert.equal(job.attempts, 6, 'attempts continued across restart')
 })
 
-test('S4-8: permanent failure on 3 consecutive 4xx (non-408/429); 429 respects retry_after; statusless error is transient', async (t) => {
+// Verifies error classification: 3 consecutive permanent 4xx move to failed, 429 honors retry_after, statusless errors stay transient
+test('Outbox: permanent failure on 3 consecutive 4xx (non-408/429); 429 respects retry_after; statusless error is transient', async (t) => {
   const startNow = Date.parse('2026-12-10T12:00:00.000Z')
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
   const { logger, adminMessages } = setupEnv(t)
@@ -393,7 +401,8 @@ test('S4-8: permanent failure on 3 consecutive 4xx (non-408/429); 429 respects r
   assert.ok(fs.existsSync(`temp/c1/${segNoStatus.audioFileName}.job.json`), 'statusless errors remain transient')
 })
 
-test('S4-9: job older than 72 hours becomes permanently failed with location and deletion date in admin notice', async (t) => {
+// Caps retry lifetime at 72 hours and ensures the admin notice includes the quarantine path and local 7-day deletion date
+test('Outbox: job older than 72 hours becomes permanently failed with location and deletion date in admin notice', async (t) => {
   const startNow = Date.parse('2026-12-10T12:00:00.000Z')
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
   const { logger, adminMessages } = setupEnv(t)
@@ -414,7 +423,8 @@ test('S4-9: job older than 72 hours becomes permanently failed with location and
   assert.ok(notice.includes(expectedDate), `notice missing expected local 7-day deletion date ${expectedDate}: ${notice}`)
 })
 
-test('S4-10: temp/failed deletes after 7 days (keeps under 7 days); legacy temp/kept deletes after 7 days without resending', async (t) => {
+// Verifies 7-day retention for temp/failed/ and legacy temp/kept/ without ever resending legacy kept recordings
+test('Outbox: temp/failed deletes after 7 days (keeps under 7 days); legacy temp/kept deletes after 7 days without resending', async (t) => {
   const now = Date.parse('2026-12-14T12:00:00.000Z')
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now })
   const { logger, uploads } = setupEnv(t)
@@ -455,7 +465,8 @@ test('S4-10: temp/failed deletes after 7 days (keeps under 7 days); legacy temp/
   assert.equal(uploads.length, 0, 'legacy temp/kept must never be resent')
 })
 
-test('S4-11: live delivery and scheduler never send the same job concurrently; scheduler runs one job at a time', async (t) => {
+// Verifies mutual exclusion so live delivery and the background scheduler never upload the same job simultaneously
+test('Outbox: live delivery and scheduler never send the same job concurrently; scheduler runs one job at a time', async (t) => {
   const { logger } = setupEnv(t)
   const { Outbox } = require('../dist/Delivery/Outbox')
   const { Delivery } = require('../dist/Delivery/Delivery')
@@ -490,7 +501,8 @@ test('S4-11: live delivery and scheduler never send the same job concurrently; s
   assert.equal(maxConcurrent, 1)
 })
 
-test('S4-12: startup summary reports N jobs and X MB; silent when none pending', async (t) => {
+// Verifies startup summary reports pending count and total MB only when backlog exists
+test('Outbox: startup summary reports N jobs and X MB; silent when none pending', async (t) => {
   const { logger } = setupEnv(t)
   const { Outbox } = require('../dist/Delivery/Outbox')
   const outboxEmpty = new Outbox({ tempDir: 'temp', logger })
@@ -510,7 +522,8 @@ test('S4-12: startup summary reports N jobs and X MB; silent when none pending',
   assert.match(text, /queued for resend/)
 })
 
-test('S4-13: watchDiskSpace notifies once below threshold with pending and failed counts, then again after recovery', (t) => {
+// Verifies low-disk alerts include pending/failed outbox counts and fire once per dip until space recovers
+test('watchDiskSpace: notifies once below threshold with pending and failed counts, then again after recovery', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] })
   const appPath = require.resolve('../dist/App/App')
   const savedAppStub = require.cache[appPath]
@@ -542,7 +555,8 @@ test('S4-13: watchDiskSpace notifies once below threshold with pending and faile
   assert.equal(notified.length, 2)
 })
 
-test('S4-14: outbox admin notifications and logs never leak tokens', async (t) => {
+// Ensures secrets present in upload errors are redacted before reaching outbox logs or admin notifications
+test('Outbox: admin notifications and logs never leak tokens', async (t) => {
   const startNow = Date.parse('2026-12-10T12:00:00.000Z')
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
   const { logger, adminMessages, logs } = setupEnv(t)
@@ -571,7 +585,8 @@ test('S4-14: outbox admin notifications and logs never leak tokens', async (t) =
   assert.ok(allText.includes('[redacted]'))
 })
 
-test('S4-review: classifyError handles real DiscordRESTError (res.statusCode) and TelegramError', () => {
+// Verifies classifyError reads HTTP status and retry_after from real Dysnomia DiscordRESTError and node-telegram-bot-api TelegramError objects
+test('Outbox: classifyError handles real DiscordRESTError (res.statusCode) and TelegramError (response.status)', () => {
   const { DiscordRESTError } = require('@projectdysnomia/dysnomia')
   const { TelegramError } = require('node-telegram-bot-api')
   const { classifyError } = require('../dist/Delivery/Outbox')
@@ -599,7 +614,8 @@ test('S4-review: classifyError handles real DiscordRESTError (res.statusCode) an
   assert.equal(classifyError(tg502).isPermanent4xx, false, 'TelegramError 502 must be transient')
 })
 
-test('S4-review: runOnce and schedulePoll catch disk write errors without unhandledRejection and keep polling', async (t) => {
+// Verifies disk-full (ENOSPC) write errors during polling do not cause unhandledRejection or halt future polls
+test('Outbox: runOnce and schedulePoll catch disk write errors without unhandledRejection and keep polling', async (t) => {
   const startNow = Date.parse('2026-12-10T12:00:00.000Z')
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
   const { logger, logs } = setupEnv(t)
@@ -643,7 +659,8 @@ test('S4-review: runOnce and schedulePoll catch disk write errors without unhand
   assert.equal(delivered, true, 'polling continued after previous error and delivered job')
 })
 
-test('S4-review: live delivery failure advances backoff to 1m, 5m, 15m, 60m (no duplicate 1m) and enqueue failure does not throw', async (t) => {
+// Verifies live delivery failure counts toward the backoff schedule (1m -> 5m) and enqueue disk errors return ok=false with accurate notice
+test('Outbox: live delivery failure advances backoff to 1m, 5m, 15m, 60m and enqueue failure returns ok=false without throwing', async (t) => {
   const startNow = Date.parse('2026-12-10T12:00:00.000Z')
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
   const { logger } = setupEnv(t)

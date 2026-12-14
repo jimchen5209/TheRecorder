@@ -238,7 +238,8 @@ test('sendAdminMessage: one discord admin failing does not stop the others, then
   ])
 })
 
-test('S1-7: sendAdminMessage redacts tokens before sending to Discord and Telegram admins', async () => {
+// Ensures tokens in error details are redacted before sending admin DMs on Discord or Telegram
+test('sendAdminMessage: redacts tokens before sending to Discord and Telegram admins', async () => {
   const { registerSecret } = require('../dist/Shared/Redact')
   const dcToken = 'FakeDiscordTokenForDeliveryAdminRedact123'
   const tgToken = '123456789:AAFakeTelegramTokenForDeliveryAdmin012345'

@@ -245,7 +245,8 @@ test('FailSafe: a second without hits starts the count again', (t) => {
   assert.equal(failSafe.checkHitExceed(), false)
 })
 
-test('S1-7: Config rejects invalid or non-local http telegram.baseApiUrl with exit 78 and no token leak', (t) => {
+// Rejects malformed or non-local http Telegram baseApiUrl at startup so invalid URLs cannot trigger token-leaking fetch parse errors
+test('Config: rejects invalid or non-local http telegram.baseApiUrl with exit 78 and no token leak', (t) => {
   const tgToken = '123456789:AAFakeTelegramTokenForBaseApiUrlCheck0123'
   t.mock.method(process, 'exit', (code) => {
     throw new Exit(code)
@@ -276,7 +277,8 @@ test('S1-7: Config rejects invalid or non-local http telegram.baseApiUrl with ex
   }
 })
 
-test('S1-7: Config accepts valid https, localhost http, and omitted telegram.baseApiUrl', (t) => {
+// Allows https URLs, local loopback http URLs (self-hosted Bot API), and omitted baseApiUrl
+test('Config: accepts valid https, localhost http, and omitted telegram.baseApiUrl', (t) => {
   t.mock.method(process, 'exit', (code) => {
     throw new Exit(code)
   })
@@ -294,7 +296,8 @@ test('S1-7: Config accepts valid https, localhost http, and omitted telegram.bas
   }
 })
 
-test('S1-7: Redact masks registered secrets and Telegram bot token patterns', () => {
+// Masks registered secrets (>= 8 chars) and Telegram bot token patterns while preserving the "bot" prefix
+test('Redact: masks registered secrets and Telegram bot token patterns', () => {
   const { registerSecret, redact } = require('../dist/Shared/Redact')
   const dcToken = 'FakeDiscordTokenValueForRedactTest123456'
   const tgToken = '123456789:AAFakeTelegramTokenForRedactUnitTest01234'
@@ -307,7 +310,8 @@ test('S1-7: Redact masks registered secrets and Telegram bot token patterns', ()
   assert.ok(out.includes('short=short'))
 })
 
-test('S1-7: loggerOptions redacts Error message, cause, stack, strings, and object fields', (t) => {
+// Ensures custom tslog transportFormatted redacts tokens inside Error message, cause, stack, strings, and nested objects
+test('loggerOptions: redacts Error message, cause, stack, strings, and object fields', (t) => {
   const { Logger } = require('tslog')
   const { loggerOptions } = require('../dist/Shared/Config')
   const { registerSecret } = require('../dist/Shared/Redact')
@@ -333,14 +337,16 @@ test('S1-7: loggerOptions redacts Error message, cause, stack, strings, and obje
   assert.ok(out.includes('[redacted]'))
 })
 
-test('S1-7: README warns against DEBUG=node-telegram-bot-api* and DEBUG=* in production', () => {
+// Guards deployment documentation warning that DEBUG=node-telegram-bot-api* or DEBUG=* leaks tokens to stderr
+test('README: warns against DEBUG=node-telegram-bot-api* and DEBUG=* in production', () => {
   const path = require('node:path')
   const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8')
   assert.match(readme, /DEBUG=node-telegram-bot-api\*/)
   assert.match(readme, /DEBUG=\*/)
 })
 
-test('S1-4: Config rejects duplicate channel id in a Fluxer instance with exit 78 and no token leak', (t) => {
+// Prevents silent map overwrite in Fluxer voices when the same channel id is listed twice in one instance
+test('Config: rejects duplicate channel id in a Fluxer instance with exit 78 and no token leak', (t) => {
   const file = valid()
   file.discord.token = ''
   file.fluxer = [
@@ -363,7 +369,8 @@ test('S1-4: Config rejects duplicate channel id in a Fluxer instance with exit 7
   assert.ok(!JSON.stringify(records).includes('fluxer-dup-secret'))
 })
 
-test('S1-4: Config rejects duplicate channel id in Discord when enabled', (t) => {
+// Prevents duplicate channel ids in Discord config when Discord is enabled
+test('Config: rejects duplicate channel id in Discord when enabled', (t) => {
   const file = valid()
   file.discord.channels = [{ ...channel, id: 'c1' }, { ...channel, id: 'c1' }]
   const { exit, records } = load(t, file)
@@ -372,7 +379,8 @@ test('S1-4: Config rejects duplicate channel id in Discord when enabled', (t) =>
   assert.ok(!JSON.stringify(records).includes('discord-secret'))
 })
 
-test('S1-4: Config allows same channel id across different instances', (t) => {
+// Allows the same channel id across distinct instances because storageKey includes the instance id
+test('Config: allows same channel id across different instances', (t) => {
   const file = valid()
   file.discord.channels = [{ ...channel, id: '123' }, { ...channel, id: '456' }]
   file.fluxer = [

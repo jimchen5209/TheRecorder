@@ -78,7 +78,8 @@ test('disconnect stops polling', () => {
   assert.deepEqual(bots.at(-1).calls, [['stopPolling']])
 })
 
-test('S1-7: real Telegram rejects HTTP redirects and loggerOptions redacts invalid baseApiUrl errors', async (t) => {
+// Verifies redirect: error blocks HTTP 302 redirects and loggerOptions still redacts tokens if an invalid baseApiUrl bypasses Config
+test('Telegram: real client rejects HTTP redirects and loggerOptions redacts invalid baseApiUrl errors', async (t) => {
   const http = require('node:http')
   const { Logger } = require('tslog')
   const { loggerOptions } = require('../dist/Shared/Config')

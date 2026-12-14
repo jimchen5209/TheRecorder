@@ -389,7 +389,8 @@ test('Fluxer: sending while not connected fails; admin messages then do nothing'
   await fluxer.disconnect()
 })
 
-test('S1-2: patched @fluxerjs/ws WebSocketShard.destroy() closes with 1000 and not 4000', () => {
+// Pins the @fluxerjs/ws patch so WebSocketShard.destroy() keeps normal close code 1000 instead of reconnect code 4000
+test('@fluxerjs/ws patch: WebSocketShard.destroy() closes with 1000 and not 4000', () => {
   const corePath = require.resolve('@fluxerjs/core')
   const wsPath = require.resolve('@fluxerjs/ws', { paths: [corePath] })
   const { WebSocketShard } = require(wsPath)

@@ -142,7 +142,8 @@ for (const [name, make, stop] of voices) {
   })
 }
 
-test('S1-5: DiscordVoice.sendMessage catches Discord destination failures without unhandledRejection', async () => {
+// Ensures fire-and-forget Discord voice status messages catch Delivery rejections instead of crashing the process
+test('DiscordVoice: sendMessage catches Discord destination failures without unhandledRejection', async () => {
   const logs = []
   app.discord = {
     sendMessage: async () => {

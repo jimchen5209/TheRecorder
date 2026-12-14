@@ -152,7 +152,8 @@ test('TrackReceiver: a timestamp slightly behind the last is not logged as a hug
   assert.deepEqual(records.filter(([level]) => level === 'debug'), [])
 })
 
-test('S1-3: Fluxer.send reads upload file asynchronously without calling readFileSync and rejects on ENOENT', async (t) => {
+// Ensures Fluxer uploads read from disk asynchronously without blocking the event loop and propagate ENOENT
+test('Fluxer.send: reads upload file asynchronously without calling readFileSync and rejects on ENOENT', async (t) => {
   const fs = require('node:fs')
   const { useTempCwd } = require('./helpers')
   const tmp = useTempCwd()
@@ -178,7 +179,8 @@ test('S1-3: Fluxer.send reads upload file asynchronously without calling readFil
   await assert.rejects(() => fluxer.send('ch-1', 'caption', { name: 'missing.mp3', path: 'temp/missing.mp3' }), { code: 'ENOENT' })
 })
 
-test('S1-7: Fluxer.sendAdminMessage redacts tokens', async () => {
+// Ensures tokens in error details are redacted before sending Fluxer admin DMs
+test('Fluxer.sendAdminMessage: redacts tokens', async () => {
   const { registerSecret } = require('../dist/Shared/Redact')
   const fxToken = 'FakeFluxerTokenForAdminMessageRedactTest123'
   const tgToken = '123456789:AAFakeTelegramTokenForFluxerAdminTest0123'
@@ -207,10 +209,11 @@ const fluxerUndici = (() => {
   }
 })()
 
+// Pins @fluxerjs/rest's undici dependency behavior so cross-origin redirects never forward the Authorization header
 test(
   fluxerUndici.resolved
-    ? 'S1-7: @fluxerjs/rest undici strips Authorization header on cross-origin 302 redirect'
-    : 'S1-7: fallback Node built-in fetch (could not resolve @fluxerjs/rest undici)',
+    ? '@fluxerjs/rest undici: strips Authorization header on cross-origin 302 redirect'
+    : 'fallback Node built-in fetch (could not resolve @fluxerjs/rest undici)',
   async (t) => {
     if (!fluxerUndici.resolved) {
       t.skip(`Could not resolve undici from @fluxerjs/rest: ${fluxerUndici.reason}`)
@@ -272,7 +275,8 @@ async function flushMicrotasks(n = 10) {
   for (let i = 0; i < n; i++) await Promise.resolve()
 }
 
-test('S1-1: Fluxer.startWithRetry backs off 5s then 10s, succeeds on 3rd attempt, notifies once on failure and recovery without tokens', async (t) => {
+// Verifies exponential startup retry (5s, 10s), single failure/recovery admin notifications, and token redaction
+test('Fluxer.startWithRetry: backs off 5s then 10s, succeeds on 3rd attempt, notifies once on failure and recovery without tokens', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   t.mock.method(Math, 'random', () => 0.5)
   const { fluxer, adminMessages, fxToken, tgToken } = setupFluxerRetry(t)
@@ -304,7 +308,8 @@ test('S1-1: Fluxer.startWithRetry backs off 5s then 10s, succeeds on 3rd attempt
   assert.match(adminMessages[1], /Fluxer instance main connected/)
 })
 
-test('S1-1: Fluxer.disconnect aborts startWithRetry backoff with no leftover timers', async (t) => {
+// Ensures disconnect() during startup backoff cancels the retry timer and stops further attempts
+test('Fluxer.disconnect: aborts startWithRetry backoff with no leftover timers', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   t.mock.method(Math, 'random', () => 0.5)
   const { fluxer } = setupFluxerRetry(t)
@@ -323,7 +328,8 @@ test('S1-1: Fluxer.disconnect aborts startWithRetry backoff with no leftover tim
   assert.equal(calls, 1)
 })
 
-test('S1-1: Fluxer.startWithRetry re-notifies admin at most once per 60 minutes', async (t) => {
+// Prevents admin DM spam during prolonged outages by throttling repeat failure notices to once per 60 minutes
+test('Fluxer.startWithRetry: re-notifies admin at most once per 60 minutes', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   t.mock.method(Math, 'random', () => 0.5)
   const { fluxer, adminMessages } = setupFluxerRetry(t)
