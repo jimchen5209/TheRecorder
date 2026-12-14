@@ -594,3 +594,47 @@ test('S4-review: classifyError handles real DiscordRESTError (res.statusCode) an
   assert.equal(classifyError(tg429).retryAfterMs, 45_000, 'TelegramError 429 must read retry_after')
   assert.equal(classifyError(tg502).isPermanent4xx, false, 'TelegramError 502 must be transient')
 })
+
+test('S4-review: runOnce and schedulePoll catch disk write errors without unhandledRejection and keep polling', async (t) => {
+  const startNow = Date.parse('2026-12-10T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
+  const { logger, logs } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+
+  const unhandled = []
+  const onUnhandled = (err) => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  const seg = makeSegment('c1', '2026-12-10 20-00-00', [])
+  outbox.enqueue(seg, { storageKey: 'c1', platform: 'discord', channelId: 'c1' })
+  app.telegram.sendFile = async () => {
+    throw new Error('network down')
+  }
+
+  let failPersist = true
+  const origPersist = outbox.persist.bind(outbox)
+  outbox.persist = (job) => {
+    if (failPersist) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+    return origPersist(job)
+  }
+
+  // First scheduled poll throws inside persist(); must not crash and must re-schedule
+  outbox.start()
+  t.mock.timers.tick(30 * 1000)
+  for (let i = 0; i < 10; i++) await new Promise(setImmediate)
+  assert.deepEqual(unhandled, [], 'no unhandledRejection on persist failure')
+  assert.ok(logs.some(([level, msg]) => level === 'error' && /ENOSPC/.test(String(msg))), 'error logged')
+
+  // Next poll recovers once disk space is back
+  failPersist = false
+  let delivered = false
+  app.telegram.sendFile = async () => {
+    delivered = true
+  }
+  t.mock.timers.tick(30 * 1000)
+  for (let i = 0; i < 10; i++) await new Promise(setImmediate)
+  assert.equal(delivered, true, 'polling continued after previous error and delivered job')
+})

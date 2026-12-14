@@ -282,9 +282,14 @@ export class Outbox {
     if (this.pollTimer) clearTimeout(this.pollTimer)
     this.pollTimer = setTimeout(() => {
       this.pollTimer = undefined
-      void this.runOnce().then((nextDelay) => {
-        if (!this.stopped) this.schedulePoll(Math.max(MIN_POLL_INTERVAL_MS, nextDelay))
-      })
+      void this.runOnce()
+        .catch((error) => {
+          this.logger.error(`Outbox poll failed: ${redact(error instanceof Error ? error.message : String(error))}`)
+          return MIN_POLL_INTERVAL_MS
+        })
+        .then((nextDelay) => {
+          if (!this.stopped) this.schedulePoll(Math.max(MIN_POLL_INTERVAL_MS, nextDelay))
+        })
     }, delayMs)
   }
 
@@ -347,6 +352,8 @@ export class Outbox {
           if (job.state === 'pending' && job.nextRetryAt !== undefined) {
             earliestNextRetry = Math.min(earliestNextRetry, job.nextRetryAt)
           }
+        } catch (error) {
+          this.logger.error(`Outbox failed to process job ${id}: ${redact(error instanceof Error ? error.message : String(error))}`)
         } finally {
           this.release(id)
         }
