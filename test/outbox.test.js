@@ -587,11 +587,13 @@ test('S4-review: classifyError handles real DiscordRESTError (res.statusCode) an
   assert.equal(classifyError(dc429).retryAfterMs, 12_000, 'DiscordRESTError 429 must read retry_after')
   assert.equal(classifyError(dc500).isPermanent4xx, false, 'DiscordRESTError 500 must be transient')
 
-  const tg403 = new TelegramError('403 Forbidden: bot was kicked', { statusCode: 403, body: { ok: false, error_code: 403, description: 'Forbidden' } })
-  const tg429 = new TelegramError('429 Too Many Requests', { statusCode: 429, body: { ok: false, error_code: 429, parameters: { retry_after: 45 } } })
-  const tg502 = new TelegramError('502 Bad Gateway', { statusCode: 502, body: { ok: false, error_code: 502 } })
+  const tg403 = new TelegramError('403 Forbidden: bot was kicked', { status: 403, body: { ok: false, error_code: 403, description: 'Forbidden' } })
+  const tg400NoCode = new TelegramError('400 Bad Request', { status: 400, body: { ok: false } })
+  const tg429 = new TelegramError('429 Too Many Requests', { status: 429, body: { ok: false, error_code: 429, parameters: { retry_after: 45 } } })
+  const tg502 = new TelegramError('502 Bad Gateway', { status: 502, body: { ok: false, error_code: 502 } })
 
   assert.equal(classifyError(tg403).isPermanent4xx, true, 'TelegramError 403 must be permanent 4xx')
+  assert.equal(classifyError(tg400NoCode).isPermanent4xx, true, 'TelegramError 400 must read response.status even without body.error_code')
   assert.equal(classifyError(tg429).isPermanent4xx, false, 'TelegramError 429 must be transient')
   assert.equal(classifyError(tg429).retryAfterMs, 45_000, 'TelegramError 429 must read retry_after')
   assert.equal(classifyError(tg502).isPermanent4xx, false, 'TelegramError 502 must be transient')

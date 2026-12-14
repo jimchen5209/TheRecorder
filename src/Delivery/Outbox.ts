@@ -108,6 +108,7 @@ export function classifyError(error: unknown): ErrorClassification {
         retry_after?: unknown
         res?: { statusCode?: unknown }
         response?: {
+          status?: unknown
           statusCode?: unknown
           // biome-ignore lint/style/useNamingConvention: Discord API field name
           retry_after?: unknown
@@ -124,7 +125,7 @@ export function classifyError(error: unknown): ErrorClassification {
     | undefined
   const message = redact(error instanceof Error ? error.message : String(error))
 
-  const statusCandidate = [err?.status, err?.statusCode, err?.res?.statusCode, err?.response?.statusCode, err?.response?.body?.error_code, err?.code].find(
+  const statusCandidate = [err?.status, err?.statusCode, err?.res?.statusCode, err?.response?.status, err?.response?.statusCode, err?.response?.body?.error_code, err?.code].find(
     (v) => typeof v === 'number'
   ) as number | undefined
 
