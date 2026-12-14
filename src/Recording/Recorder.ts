@@ -55,8 +55,14 @@ export class Recorder {
       this.endStream(user)
       return
     }
-    this.recvMixer?.getSources(sourceId)[0]?.stream.end()
-    this.userMixers?.[user]?.getSources(sourceId)[0]?.stream.end()
+    this.recvMixer
+      ?.getSources(sourceId)
+      .find((existing) => !existing.stream.writableEnded)
+      ?.stream.end()
+    this.userMixers?.[user]
+      ?.getSources(sourceId)
+      .find((existing) => !existing.stream.writableEnded)
+      ?.stream.end()
   }
 
   private newPerUserMixer(user: string) {

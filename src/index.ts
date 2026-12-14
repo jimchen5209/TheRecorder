@@ -35,7 +35,7 @@ if (fluxerInstances.length > 0) {
       for (const config of fluxerInstances) {
         const fluxer = new Fluxer(config)
         app.fluxer.push(fluxer)
-        fluxer.start().catch((error) => logger.error(`Fluxer instance ${config.id} failed to start:`, error))
+        fluxer.startWithRetry().catch((error) => logger.error(`Fluxer instance ${config.id} failed to start:`, error))
       }
     },
     (error) => logger.error('Fluxer support failed to load (is @discordjs/opus installed?):', error)

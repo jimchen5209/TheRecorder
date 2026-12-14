@@ -1,5 +1,7 @@
 import { constants, copyFileSync as copyFile, existsSync as exists, readFileSync as readFile, writeFileSync as writeFile } from 'node:fs'
+import { inspect } from 'node:util'
 import type { ILogObj, ISettingsParam, Logger } from 'tslog'
+import { redact, registerSecret } from './Redact'
 
 export interface FileDestination {
   type: string
@@ -69,9 +71,20 @@ interface ConfigValue {
 // Lowercase letters, digits and dashes: the id is part of a folder name
 const FLUXER_INSTANCE_ID = /^[a-z0-9-]+$/
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
 function isHttpsOrigin(origin: string) {
   try {
     return new URL(origin).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function isAllowedBaseApiUrl(raw: string) {
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' || (url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))
   } catch {
     return false
   }
@@ -81,7 +94,14 @@ export const loggerOptions: ISettingsParam<ILogObj> = {
   name: 'Main',
   prettyLogTimeZone: 'local',
   hideLogPositionForProduction: true,
-  minLevel: 3 // Info
+  minLevel: 3, // Info
+  overwrite: {
+    transportFormatted: (logMetaMarkup: string, logArgs: unknown[], logErrors: string[]) => {
+      const args = logArgs.map((arg) => (typeof arg === 'string' ? arg : inspect(arg, { depth: 5 })))
+      const parts = [logMetaMarkup, ...args, ...logErrors].filter(Boolean)
+      console.log(redact(parts.join(' ')))
+    }
+  }
 }
 
 export class Config {
@@ -146,6 +166,10 @@ export class Config {
 
       if (!config.logging) config.logging = {}
       this._logging = this.mergeLogConfig(config.logging)
+
+      registerSecret(this._telegram.token)
+      registerSecret(this._discord.token)
+      for (const instance of this._fluxer) registerSecret(instance.botToken)
 
       if (versionChanged) {
         this.backupAndQuit(config)
@@ -239,6 +263,9 @@ export class Config {
   // Problems that would break recording or send a token to the wrong place. Never includes a token.
   private validate() {
     const problems: string[] = []
+    if (this._telegram.baseApiUrl !== undefined && !isAllowedBaseApiUrl(this._telegram.baseApiUrl)) {
+      problems.push('telegram.baseApiUrl must be an https:// URL (or http:// on localhost)')
+    }
     const seen = new Set<string>()
     const enabled = new Set<string>()
     this._fluxer.forEach((instance, index) => {
@@ -250,15 +277,23 @@ export class Config {
       if (!instance.enabled) return
       enabled.add(instance.id)
       if (!instance.botToken) problems.push(`${name} is enabled but has no botToken`)
+      const seenChannels = new Set<string>()
       instance.channels.forEach((channel, channelIndex) => {
         if (!channel.id) problems.push(`${name}.channels[${channelIndex}] has no id`)
+        else if (seenChannels.has(channel.id)) problems.push(`${name}.channels[${channelIndex}].id "${channel.id}" is used twice`)
+        seenChannels.add(channel.id)
         if (!channel.guildId) problems.push(`${name}.channels[${channelIndex}] has no guildId`)
       })
     })
 
     const channels: [string, DiscordChannel][] = []
     if (this.discordEnabled) {
-      for (const [index, channel] of this._discord.channels.entries()) channels.push([`discord.channels[${index}]`, channel])
+      const seenDiscordChannels = new Set<string>()
+      for (const [index, channel] of this._discord.channels.entries()) {
+        if (channel.id && seenDiscordChannels.has(channel.id)) problems.push(`discord.channels[${index}].id "${channel.id}" is used twice`)
+        if (channel.id) seenDiscordChannels.add(channel.id)
+        channels.push([`discord.channels[${index}]`, channel])
+      }
     }
     for (const [index, instance] of this._fluxer.entries()) {
       if (!instance.enabled) continue

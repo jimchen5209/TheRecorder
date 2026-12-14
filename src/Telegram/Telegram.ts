@@ -14,7 +14,10 @@ export class Telegram {
 
     if (config.token === '') throw ERR_MISSING_TOKEN
 
-    this.bot = new TelegramBot(config.token, { baseApiUrl: config.baseApiUrl })
+    this.bot = new TelegramBot(config.token, {
+      baseApiUrl: config.baseApiUrl,
+      request: { fetchOptions: { redirect: 'error' } }
+    })
 
     // biome-ignore lint/style/useNamingConvention: Package Specific Format
     this.bot.onText(/\/ping(?:@\w+)?/, (msg) => this.bot.sendMessage(msg.chat.id, 'pong', { reply_parameters: { message_id: msg.message_id } }))
