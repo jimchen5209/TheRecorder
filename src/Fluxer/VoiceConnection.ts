@@ -60,12 +60,17 @@ export class FluxerVoice extends EventEmitter {
     this.tracker = tracker
     this.selfId = selfId
     this.logger = logger.getSubLogger({ name: 'Voice', prefix: [`[${channelConfig.id}]`] })
+    const storageKey = `fluxer-${instanceId}-${channelConfig.id}`
     // Also after the session ended (DiscordVoice skips it then): the rest of a recording should not fail quietly
-    this.delivery = new Destinations.Delivery(channelConfig, this.logger, (message) => this.sendAdminMessage(message))
+    this.delivery = new Destinations.Delivery(channelConfig, this.logger, (message) => this.sendAdminMessage(message), {
+      storageKey,
+      platform: 'fluxer',
+      instanceId
+    })
     const app = getApp()
     this.recording = new RecordingSession(
       // The folder name decides where its recordings go under temp/: keep it stable
-      { ...channelConfig, storageKey: `fluxer-${instanceId}-${channelConfig.id}` },
+      { ...channelConfig, storageKey },
       {
         mainLogger: app.mainLogger,
         logger: this.logger,

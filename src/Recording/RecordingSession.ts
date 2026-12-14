@@ -1,12 +1,7 @@
-import { readdirSync, statSync, unlinkSync } from 'node:fs'
 import type { ILogObj, Logger } from 'tslog'
 import { Recorder } from './Recorder'
 import type { IRecordFile } from './RecordSaver'
 import type { RecordingChannel } from './Types'
-
-// A recording that could not be sent is kept this long, for sending by hand
-const STALE_AGE_MS = 7 * 24 * 60 * 60 * 1000
-const CLEANUP_EVERY_MS = 60 * 60 * 1000
 
 export interface RecordingSessionOptions {
   // The main logger, for the Recorder and RecordSaver
@@ -15,7 +10,7 @@ export interface RecordingSessionOptions {
   logger: Logger<ILogObj>
   // config.logging.debug
   debug: boolean
-  // Sends a finished segment and deletes its files once every destination has it; rejects when it could not
+  // Sends a finished segment (may return { ok: false } or reject when delivery failed)
   deliver: (file: IRecordFile) => Promise<unknown>
   // A message to the channel's destinations
   announce: (message: string) => Promise<unknown>
@@ -24,13 +19,12 @@ export interface RecordingSessionOptions {
 }
 
 // The recording lifecycle of one channel, shared by Discord and Fluxer: a segment every sendIntervalSecond, the rest
-// when the session ends, stale cleanup, and the work shutdown waits for. The voice connection feeds PCM into recorder.
+// when the session ends, and the work shutdown waits for. Outbox owns persistence and retention.
 export class RecordingSession {
   public readonly recorder: Recorder
   private channel: RecordingChannel
   private options: RecordingSessionOptions
   private sendInterval: NodeJS.Timeout | undefined
-  private cleanupInterval: NodeJS.Timeout | undefined
   // Segments being finished or sent, and messages on their way
   private pending = new Set<Promise<unknown>>()
   private running = false
@@ -39,8 +33,6 @@ export class RecordingSession {
     this.channel = channel
     this.options = options
     this.recorder = new Recorder(channel, options.mainLogger, options.debug, options.notifyAdmins)
-    // Runs until close(), also while the channel is empty
-    this.cleanupInterval = setInterval(() => this.cleanStale(), CLEANUP_EVERY_MS)
   }
 
   // Once until stop(): starting again would replace the mixers and leave the old ones recording on their own
@@ -62,37 +54,22 @@ export class RecordingSession {
     this.track(
       this.recorder
         .stop()
-        .then((file) => file && this.options.deliver(file))
-        .then(() => this.options.announce('The record session has ended.'))
+        .then((file) => (file ? this.options.deliver(file) : undefined))
+        .then((result) => {
+          if (typeof result === 'object' && result !== null && 'ok' in result && (result as { ok?: unknown }).ok === false) return
+          return this.options.announce('The record session has ended.')
+        })
     )
   }
 
-  // Shutdown waits for it. Failures are logged where they happen; caught so they do not crash the bot, and a failed
-  // segment's files stay for 7 days
+  // Shutdown waits for it. Failures are logged where they happen; caught so they do not crash the bot.
   public track(work: Promise<unknown>) {
     const tracked: Promise<unknown> = work.catch(() => undefined).finally(() => this.pending.delete(tracked))
     this.pending.add(tracked)
   }
 
-  // For shutdown: stops stale cleanup and resolves once every segment and message is done. The caller sets the deadline.
+  // For shutdown: resolves once every segment and message in flight is done. The caller sets the deadline.
   public async close() {
-    clearInterval(this.cleanupInterval)
     await Promise.all(this.pending)
-  }
-
-  private cleanStale() {
-    const dir = `temp/${this.channel.storageKey}`
-    try {
-      for (const f of readdirSync(dir)) {
-        if (!f.endsWith('.mp3')) continue
-        const p = `${dir}/${f}`
-        if (Date.now() - statSync(p).mtimeMs > STALE_AGE_MS) {
-          unlinkSync(p)
-          this.options.logger.warn(`Cleaned up stale recording: ${f}`)
-        }
-      }
-    } catch {
-      // temp dir may not exist yet
-    }
   }
 }

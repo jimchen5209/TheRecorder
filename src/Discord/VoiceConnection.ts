@@ -38,9 +38,14 @@ export class DiscordVoice extends EventEmitter {
     this.channelConfig = channelConfig
     this.logger = logger.getSubLogger({ name: 'Voice', prefix: [`[${channelConfig.id}]`] })
     // Admins hear of a recording that could not be sent only while recording
-    this.delivery = new Destinations.Delivery(channelConfig, this.logger, (message) => {
-      if (this._active) this.sendAdminMessage(message)
-    })
+    this.delivery = new Destinations.Delivery(
+      channelConfig,
+      this.logger,
+      (message) => {
+        if (this._active) this.sendAdminMessage(message)
+      },
+      { storageKey: channelConfig.id, platform: 'discord' }
+    )
     const app = getApp()
     this.recording = new RecordingSession(
       { ...channelConfig, storageKey: channelConfig.id },

@@ -2,9 +2,10 @@ import { existsSync, unlinkSync } from 'node:fs'
 import type { Client } from '@projectdysnomia/dysnomia'
 import type { ILogObj, Logger } from 'tslog'
 import { getApp } from '../App/App'
-import type { IRecordFile, IUserRecordFile } from '../Recording/RecordSaver'
+import type { IRecordFile } from '../Recording/RecordSaver'
 import type { DiscordChannel, FileDestination } from '../Shared/Config'
 import { redact } from '../Shared/Redact'
+import type { Outbox, OutboxJob } from './Outbox'
 
 // A place messages and recordings can go: Telegram, Discord, or one Fluxer instance (through Fluxer.send)
 export interface Sink {
@@ -13,8 +14,27 @@ export interface Sink {
   sendFile(id: string, caption: string, file: { name: string; path: string }): Promise<unknown>
 }
 
+export interface DeliverResult {
+  ok: boolean
+  error?: unknown
+  failedDestKey?: string
+}
+
+export interface DeliveryMeta {
+  storageKey: string
+  platform: 'discord' | 'fluxer'
+  instanceId?: string
+  outbox?: Outbox
+}
+
 const MAX_ATTEMPTS = 3
 const RETRY_DELAY_MS = 5000
+const INITIAL_SCHEDULED_RETRY_MS = 60 * 1000
+
+// Stable destination identity independent of config array order
+export function destKey(dest: FileDestination) {
+  return `${dest.type}:${dest.instance ?? ''}:${dest.id}`
+}
 
 // The sink a destination goes to; undefined skips it (no id, Discord off, or an unknown type)
 function sinkFor(dest: FileDestination): Sink | undefined {
@@ -38,10 +58,10 @@ function sinkFor(dest: FileDestination): Sink | undefined {
 const describe = (dest: FileDestination) => (dest.type === 'fluxer' ? `fluxer ${dest.instance}/${dest.id}` : `${dest.type} ${dest.id}`)
 
 // The channel id comes first, so recordings of several channels sent to one place can be told apart
-function recordCaption(channelId: string, file: IRecordFile, userFile?: IUserRecordFile) {
+function recordCaption(channelId: string, meta: { start: string; end: string; tags: readonly string[] }, userFile?: { user: string; tag: string }) {
   const user = userFile ? `\nUser:${userFile.user}` : ''
-  const tags = userFile ? [...file.tags, userFile.tag] : file.tags
-  return `Channel:${channelId}\nStart:${file.start}\nEnd:${file.end}${user}\n\n${tags.join(' ')}`
+  const tags = userFile ? [...meta.tags, userFile.tag] : meta.tags
+  return `Channel:${channelId}\nStart:${meta.start}\nEnd:${meta.end}${user}\n\n${tags.join(' ')}`
 }
 
 // Telegram, Discord and Fluxer admins who asked for error messages. Discord admins only when discord is given (Discord channels).
@@ -76,13 +96,15 @@ export async function sendAdminMessage(discord: Client | undefined, logger: Logg
 export class Delivery {
   private channelConfig: DiscordChannel
   private logger: Logger<ILogObj>
-  // Told when a recording could not be sent after every attempt
+  // Told when a recording could not be sent after every live attempt
   private notifyAdmins: (message: string) => unknown
+  private meta?: DeliveryMeta
 
-  constructor(channelConfig: DiscordChannel, logger: Logger<ILogObj>, notifyAdmins: (message: string) => unknown) {
+  constructor(channelConfig: DiscordChannel, logger: Logger<ILogObj>, notifyAdmins: (message: string) => unknown, meta?: DeliveryMeta) {
     this.channelConfig = channelConfig
     this.logger = logger
     this.notifyAdmins = notifyAdmins
+    this.meta = meta
   }
 
   // Prefixed with the channel id. Telegram and Discord failures are thrown; a fluxer one is logged, as callers do not wait
@@ -99,39 +121,125 @@ export class Delivery {
     }
   }
 
-  // Sends a finished segment, trying 3 times 5 s apart, and deletes its files once every destination has them. A retry
-  // sends only the uploads that failed, not the ones a destination already has. Rejects when every attempt failed; the
-  // files stay then.
-  public async deliver(file: IRecordFile) {
-    // `${destination index}:${path}` of every upload that went through
+  // Enqueues a durable outbox job (when Outbox is active), tries 3 times 5 s apart, and returns { ok, error } without throwing.
+  // Unfinished jobs remain pending on disk for Outbox's scheduled retry loop.
+  public async deliver(file: IRecordFile): Promise<DeliverResult> {
+    const outbox = this.meta?.outbox ?? getApp().outbox
+    if (outbox) {
+      const storageKey = this.meta?.storageKey ?? this.channelConfig.id
+      const job = outbox.enqueue(file, {
+        channelId: this.channelConfig.id,
+        storageKey,
+        platform: this.meta?.platform ?? 'discord',
+        instanceId: this.meta?.instanceId
+      })
+      const id = outbox.jobId(job)
+      if (!outbox.tryAcquire(id)) return { ok: false, error: new Error(`Job ${id} is already active`) }
+      try {
+        let lastResult: DeliverResult = { ok: false }
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+          lastResult = await this.sendOnceForJob(job, 'temp', outbox)
+          if (lastResult.ok) {
+            outbox.completeJob(job)
+            return { ok: true }
+          }
+          this.logger.error(`Error sending ${file.audioFileName} (attempt ${attempt}/${MAX_ATTEMPTS}):`, lastResult.error)
+          if (attempt < MAX_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+        }
+        const now = Date.now()
+        job.firstFailedAt ??= now
+        job.lastAttemptAt = now
+        job.lastError = redact(lastResult.error instanceof Error ? lastResult.error.message : String(lastResult.error))
+        job.nextRetryAt = now + INITIAL_SCHEDULED_RETRY_MS
+        outbox.persist(job)
+        this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; 將自動重試`)
+        return lastResult
+      } finally {
+        outbox.release(id)
+      }
+    }
+
+    // Fallback when running without Outbox (unit tests that don't configure app.outbox)
     const sent = new Set<string>()
     for (let attempt = 1; ; attempt++) {
       try {
-        await this.sendRecord(file, sent)
+        await this.sendRecordInMemory(file, sent)
         break
       } catch (error) {
         this.logger.error(`Error sending ${file.audioFileName} (attempt ${attempt}/${MAX_ATTEMPTS}):`, error)
         if (attempt === MAX_ATTEMPTS) {
-          this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts`)
-          throw error
+          this.notifyAdmins(`Failed to send ${file.audioFileName} after ${MAX_ATTEMPTS} attempts; 將自動重試`)
+          return { ok: false, error }
         }
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
       }
     }
-    for (const path of [file.audioFilePath, ...file.perUserFiles.map((userFile) => userFile.audioFilePath)]) {
-      this.logger.debug(`Removing record file ${path}`)
-      if (existsSync(path)) unlinkSync(path)
+    for (const filePath of [file.audioFilePath, ...file.perUserFiles.map((userFile) => userFile.audioFilePath)]) {
+      this.logger.debug(`Removing record file ${filePath}`)
+      if (existsSync(filePath)) unlinkSync(filePath)
     }
+    return { ok: true }
   }
 
-  // One attempt at every upload not in sent yet. Telegram and Discord failures stop the rest; a failed fluxer
-  // destination does not hold back the others: its error is thrown once they are done.
-  private async sendRecord(file: IRecordFile, sent: Set<string>) {
+  // One delivery pass over a durable OutboxJob; persists job.sent atomically right after each uploaded file
+  public async sendOnceForJob(job: OutboxJob, tempDir = 'temp', outboxOverride?: Outbox): Promise<DeliverResult> {
+    const outbox = outboxOverride ?? this.meta?.outbox ?? getApp().outbox
     const channelId = this.channelConfig.id
+    const sent = new Set(job.sent)
+    const isRetry = job.attempts > 0 || job.recovered || job.firstFailedAt !== undefined
     let fluxerError: unknown
-    for (const [index, dest] of this.channelConfig.fileDest.entries()) {
+    let fluxerDestKey: string | undefined
+
+    for (const dest of this.channelConfig.fileDest) {
       const sink = sinkFor(dest)
       if (!sink) continue
+      const dk = destKey(dest)
+      const files = [
+        ...(dest.sendAll && job.audioFileName
+          ? [{ name: job.audioFileName, path: `${tempDir}/${job.storageKey}/${job.audioFileName}`, caption: recordCaption(channelId, job) }]
+          : []),
+        ...(dest.sendPerUser
+          ? job.perUserFiles.map((userFile) => ({
+              name: userFile.audioFileName,
+              path: `${tempDir}/${job.storageKey}/${userFile.audioFileName}`,
+              caption: recordCaption(channelId, job, userFile)
+            }))
+          : [])
+      ]
+      try {
+        for (const { caption, ...upload } of files) {
+          const key = `${dk}|${upload.name}`
+          if (sent.has(key)) continue
+          if (isRetry) this.logger.info(`重送時沒有該檔案的送出紀錄 (${key})`)
+          this.logger.info(`Sending ${upload.name} of ${channelId} to ${describe(dest)}`)
+          await sink.sendFile(dest.id, caption, upload)
+          sent.add(key)
+          job.sent.push(key)
+          if (job.permanentFailCounts?.[dk]) job.permanentFailCounts[dk] = 0
+          outbox?.persist(job)
+        }
+      } catch (error) {
+        if (dest.type !== 'fluxer') return { ok: false, error, failedDestKey: dk }
+        this.logger.error(`Sending ${job.audioFileName} to ${describe(dest)} failed: ${redact(error instanceof Error ? error.message : String(error))}`)
+        if (fluxerError === undefined) {
+          fluxerError = error
+          fluxerDestKey = dk
+        }
+      }
+    }
+
+    if (fluxerError !== undefined) return { ok: false, error: fluxerError, failedDestKey: fluxerDestKey }
+    return { ok: true }
+  }
+
+  // One attempt at every upload not in sent yet (in-memory fallback when Outbox is absent).
+  private async sendRecordInMemory(file: IRecordFile, sent: Set<string>) {
+    const channelId = this.channelConfig.id
+    let fluxerError: unknown
+    for (const dest of this.channelConfig.fileDest) {
+      const sink = sinkFor(dest)
+      if (!sink) continue
+      const dk = destKey(dest)
       const files = [
         ...(dest.sendAll ? [{ name: file.audioFileName, path: file.audioFilePath, caption: recordCaption(channelId, file) }] : []),
         ...(dest.sendPerUser
@@ -140,7 +248,7 @@ export class Delivery {
       ]
       try {
         for (const { caption, ...upload } of files) {
-          const key = `${index}:${upload.path}`
+          const key = `${dk}|${upload.name}`
           if (sent.has(key)) continue
           this.logger.info(`Sending ${upload.name} of ${channelId} to ${describe(dest)}`)
           await sink.sendFile(dest.id, caption, upload)
@@ -148,7 +256,7 @@ export class Delivery {
         }
       } catch (error) {
         if (dest.type !== 'fluxer') throw error
-        this.logger.error(`Sending ${file.audioFileName} to ${describe(dest)} failed: ${error instanceof Error ? error.message : error}`)
+        this.logger.error(`Sending ${file.audioFileName} to ${describe(dest)} failed: ${redact(error instanceof Error ? error.message : String(error))}`)
         fluxerError ??= error
       }
     }

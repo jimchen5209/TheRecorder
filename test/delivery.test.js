@@ -91,41 +91,44 @@ test('deliver: discord destinations are skipped when Discord is off', async () =
   assert.deepEqual(calls, [])
 })
 
-test('deliver: a failure is retried 3 times 5 s apart, then admins are told, the files stay and it rejects', async () => {
+test('deliver: a failure is retried 3 times 5 s apart, then admins are told, the files stay and it returns ok=false', async () => {
   app.telegram = fakeSink('telegram', (kind) => kind === 'file')
   const result = delivery([dest('telegram', 't1')]).deliver(segment())
-  result.catch(() => undefined)
   await runFor(0)
   assert.equal(calls.length, 1)
   await runFor(5000)
   assert.equal(calls.length, 2)
   await runFor(5000)
   assert.equal(calls.length, 3)
-  await assert.rejects(result, /telegram down/)
-  assert.deepEqual(notified, ['Failed to send a.mp3 after 3 attempts'])
+  const settled = await result
+  assert.equal(settled.ok, false)
+  assert.match(settled.error.message, /telegram down/)
+  assert.deepEqual(notified, ['Failed to send a.mp3 after 3 attempts; 將自動重試'])
   assert.deepEqual(files(), ['a.mp3', 'u1-a.mp3'])
 })
 
 test('deliver: a discord failure stops the destinations after it', async () => {
   app.discord = fakeSink('discord', () => true)
   const result = delivery([dest('discord', 'd1'), dest('telegram', 't1')]).deliver(segment())
-  result.catch(() => undefined)
   await runFor(10 * 1000)
-  await assert.rejects(result, /discord down/)
+  const settled = await result
+  assert.equal(settled.ok, false)
+  assert.match(settled.error.message, /discord down/)
   assert.deepEqual([...new Set(calls.map((c) => c[0]))], ['discord'])
 })
 
-test('deliver: a failed or missing fluxer instance does not hold back later destinations, then it rejects', async () => {
+test('deliver: a failed or missing fluxer instance does not hold back later destinations, then it returns ok=false', async () => {
   app.fluxer = [fakeFluxer('official', () => true)]
   const result = delivery([dest('fluxer', 'f1', { instance: 'official' }), dest('fluxer', 'f2', { instance: 'gone' }), dest('telegram', 't1')]).deliver(segment())
-  result.catch(() => undefined)
   await runFor(0)
   assert.deepEqual(
     calls.map((c) => c[0]),
     ['fluxer:official', 'telegram']
   )
   await runFor(10 * 1000)
-  await assert.rejects(result, /fluxer:official down/)
+  const settled = await result
+  assert.equal(settled.ok, false)
+  assert.match(settled.error.message, /fluxer:official down/)
 })
 
 test('deliver: a destination that succeeded is not sent again when another one is retried', async () => {
@@ -154,9 +157,9 @@ test('deliver: within one destination, a retry sends only the files that failed'
   )
 })
 
-test('deliver: two destinations with the same id count as two', async () => {
+test('deliver: duplicate identical destination key is sent once (idempotent by type:instance:id)', async () => {
   await delivery([dest('telegram', 't1'), dest('telegram', 't1')]).deliver(segment())
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 1)
 })
 
 test('deliver: a slow upload does not hold back the next segment, and each deletes only its own files', async () => {

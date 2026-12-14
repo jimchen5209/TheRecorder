@@ -1,0 +1,570 @@
+// Outbox (S4): durable job files, crash-safe idempotent resend across restarts, orphan recovery,
+// backoff schedule, permanent failure isolation, 7-day failed/kept cleanup, concurrency mutex, and disk stats.
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { stubApp, fakeLogger, useTempCwd, channel } = require('./helpers')
+
+const app = stubApp()
+
+const MIN = 60 * 1000
+const HOUR = 60 * MIN
+const DAY = 24 * HOUR
+
+const FAKE_DC_TOKEN = 'FakeDiscordSecretTokenForOutboxRedact0123'
+const FAKE_TG_TOKEN = '123456789:AAFakeTelegramTokenForOutboxRedact012345'
+
+function makeChannel(id = 'c1', fileDest = [{ type: 'telegram', id: 't1', sendAll: true, sendPerUser: true }]) {
+  return channel({ id, fileDest, timeZone: 'Asia/Taipei', sendIntervalSecond: 60, ignoreUsers: [] })
+}
+
+function makeSegment(storageKey, name = '2026-12-10 20-00-00', users = ['u1']) {
+  const dir = `temp/${storageKey}`
+  fs.mkdirSync(dir, { recursive: true })
+  const audioFileName = `${name}.mp3`
+  const audioFilePath = `${dir}/${audioFileName}`
+  fs.writeFileSync(audioFilePath, Buffer.alloc(1024, 1))
+  const perUserFiles = users.map((user) => {
+    const uName = `${user}-${name}.mp3`
+    const uPath = `${dir}/${uName}`
+    fs.writeFileSync(uPath, Buffer.alloc(512, 2))
+    return { user, audioFilePath: uPath, audioFileName: uName, tag: `#User${user}` }
+  })
+  return {
+    start: name,
+    end: '2026-12-10 20-01-00',
+    tags: ['#Date20261210', '#Time2000', '#Year2026'],
+    audioFilePath,
+    audioFileName,
+    perUserFiles
+  }
+}
+
+function setupEnv(t, { discordChannels = [makeChannel()], fluxer = [] } = {}) {
+  const tmp = useTempCwd()
+  const logs = []
+  const adminMessages = []
+  const uploads = []
+  const logger = fakeLogger(logs)
+
+  app.mainLogger = logger
+  app.config = {
+    logging: { debug: false, raw: false },
+    discordEnabled: true,
+    discord: { token: FAKE_DC_TOKEN, channels: discordChannels, admins: ['d-admin'], logErrorsToAdmin: true },
+    telegram: { token: FAKE_TG_TOKEN, admins: ['t-admin'], logErrorsToAdmin: true, baseApiUrl: undefined },
+    fluxer
+  }
+  app.discord = {
+    client: {
+      getDMChannel: async () => ({ id: 'dm-1' }),
+      createMessage: async (_id, text) => adminMessages.push(['discord', text])
+    },
+    sendMessage: async () => undefined,
+    sendFile: async (id, caption, file) => uploads.push(['discord', id, file.name, caption])
+  }
+  app.telegram = {
+    sendMessage: async (id, text) => {
+      if (id === 't-admin') adminMessages.push(['telegram', text])
+    },
+    sendFile: async (id, caption, file) => uploads.push(['telegram', id, file.name, caption])
+  }
+  app.fluxer = []
+
+  t.after(() => {
+    tmp.cleanup()
+  })
+  return { tmp, logs, adminMessages, uploads, logger }
+}
+
+test('S4-1: job file exists with state=pending after segment completes and before first upload runs', async (t) => {
+  const { logger } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const { Delivery } = require('../dist/Delivery/Delivery')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  app.outbox = outbox
+  t.after(() => outbox.stop())
+
+  const seg = makeSegment('c1')
+  let jobDuringFirstUpload
+  app.telegram.sendFile = async () => {
+    const jobPath = `temp/c1/${seg.audioFileName}.job.json`
+    assert.ok(fs.existsSync(jobPath), 'job file must exist before first upload')
+    jobDuringFirstUpload = JSON.parse(fs.readFileSync(jobPath, 'utf8'))
+  }
+
+  const delivery = new Delivery(app.config.discord.channels[0], logger, () => undefined, { storageKey: 'c1', platform: 'discord', outbox })
+  const res = await delivery.deliver(seg)
+  assert.equal(res.ok, true)
+  assert.equal(jobDuringFirstUpload.state, 'pending')
+  assert.equal(jobDuringFirstUpload.version, 1)
+  assert.ok(!fs.existsSync(`temp/c1/${seg.audioFileName}.job.json`), 'job file removed after completion')
+  assert.ok(!fs.existsSync(seg.audioFilePath), 'audio file removed after completion')
+})
+
+test('S4-2: sent persists immediately after each upload; restart resends only unsent files', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-10T12:00:00.000Z') })
+  const { logger, uploads } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const { Delivery } = require('../dist/Delivery/Delivery')
+  const outbox1 = new Outbox({ tempDir: 'temp', logger })
+  app.outbox = outbox1
+  t.after(() => outbox1.stop())
+
+  const seg = makeSegment('c1')
+  let failSecond = true
+  let sentAfterFirst
+  app.telegram.sendFile = async (id, caption, file) => {
+    if (file.name.startsWith('u1-') && failSecond) {
+      sentAfterFirst = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8')).sent
+      throw new Error('temporary network drop')
+    }
+    uploads.push([id, file.name, caption])
+  }
+
+  const delivery = new Delivery(app.config.discord.channels[0], logger, () => undefined, { storageKey: 'c1', platform: 'discord', outbox: outbox1 })
+  const p = delivery.deliver(seg)
+  for (let i = 0; i < 4; i++) {
+    await new Promise(setImmediate)
+    t.mock.timers.tick(5000)
+  }
+  const res = await p
+  assert.equal(res.ok, false)
+  assert.deepEqual(sentAfterFirst, ['telegram::t1|2026-12-10 20-00-00.mp3'], 'first upload persisted in sent immediately')
+  assert.equal(uploads.length, 1, 'mixed file uploaded once')
+
+  // Simulate process restart with new Outbox
+  outbox1.stop()
+  failSecond = false
+  const outbox2 = new Outbox({ tempDir: 'temp', logger })
+  app.outbox = outbox2
+  t.after(() => outbox2.stop())
+
+  const summary = outbox2.recoverAll()
+  assert.equal(summary.pending.count, 1)
+  await outbox2.runOnce()
+
+  assert.deepEqual(
+    uploads.map((u) => u[1]),
+    ['2026-12-10 20-00-00.mp3', 'u1-2026-12-10 20-00-00.mp3'],
+    'only the unsent per-user file was resent on restart'
+  )
+  assert.deepEqual(fs.readdirSync('temp/c1'), [], 'all files and job removed after resend')
+})
+
+test('S4-3: crash after state=done cleans up files on restart without re-uploading', async (t) => {
+  const { logger, uploads } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const seg = makeSegment('c1')
+  const jobPath = `temp/c1/${seg.audioFileName}.job.json`
+  fs.writeFileSync(
+    jobPath,
+    JSON.stringify({
+      version: 1,
+      channelId: 'c1',
+      storageKey: 'c1',
+      platform: 'discord',
+      start: seg.start,
+      end: seg.end,
+      tags: seg.tags,
+      audioFileName: seg.audioFileName,
+      perUserFiles: seg.perUserFiles.map(({ user, audioFileName, tag }) => ({ user, audioFileName, tag })),
+      state: 'done',
+      sent: ['telegram::t1|2026-12-10 20-00-00.mp3', 'telegram::t1|u1-2026-12-10 20-00-00.mp3'],
+      attempts: 0,
+      createdAt: Date.now(),
+      recovered: false
+    })
+  )
+
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+  const summary = outbox.recoverAll()
+  assert.equal(summary.pending.count, 0)
+  await outbox.runOnce()
+  assert.equal(uploads.length, 0, 'done job must never re-upload')
+  assert.deepEqual(fs.readdirSync('temp/c1'), [], 'audio and job files cleaned up')
+})
+
+test('S4-4: orphan mp3 recovery parses dashed usernames, -2 suffixes, groups correctly, sets end from mtime, adds #Recovered', async (t) => {
+  const { logger, uploads } = setupEnv(t, {
+    discordChannels: [],
+    fluxer: [
+      {
+        id: 'main',
+        enabled: true,
+        origin: 'https://fluxer.example',
+        botToken: 'fx-tok',
+        admins: [],
+        logErrorsToAdmin: false,
+        channels: [makeChannel('vc1')]
+      }
+    ]
+  })
+  app.config.discordEnabled = false
+  const { Outbox } = require('../dist/Delivery/Outbox')
+
+  const dir = 'temp/fluxer-main-vc1'
+  fs.mkdirSync(dir, { recursive: true })
+  const mix1 = `${dir}/2026-12-10 20-00-00.mp3`
+  const user1 = `${dir}/123-abc-2026-12-10 20-00-00.mp3`
+  const mix2 = `${dir}/2026-12-10 20-00-00-2.mp3`
+  const user2 = `${dir}/999-xyz-2026-12-10 20-00-00-2.mp3`
+  for (const f of [mix1, user1, mix2, user2]) fs.writeFileSync(f, Buffer.alloc(256, 7))
+  // 2026-12-10T12:05:30Z = 2026-12-10 20-05-30 in Asia/Taipei
+  const mtime = new Date('2026-12-10T12:05:30.000Z')
+  fs.utimesSync(user1, mtime, mtime)
+  fs.utimesSync(mix1, new Date('2026-12-10T12:02:00.000Z'), new Date('2026-12-10T12:02:00.000Z'))
+
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+  const summary = outbox.recoverAll()
+  assert.equal(summary.pending.count, 2, 'two groups recovered')
+
+  const job1 = JSON.parse(fs.readFileSync(`${dir}/2026-12-10 20-00-00.mp3.job.json`, 'utf8'))
+  assert.equal(job1.recovered, true)
+  assert.equal(job1.end, '2026-12-10 20-05-30')
+  assert.ok(job1.tags.includes('#Recovered'))
+  assert.deepEqual(
+    job1.perUserFiles.map((f) => f.user),
+    ['123-abc']
+  )
+
+  const job2 = JSON.parse(fs.readFileSync(`${dir}/2026-12-10 20-00-00-2.mp3.job.json`, 'utf8'))
+  assert.deepEqual(
+    job2.perUserFiles.map((f) => f.user),
+    ['999-xyz']
+  )
+
+  await outbox.runOnce()
+  assert.equal(uploads.length, 4)
+  assert.ok(uploads.every(([, , , cap]) => cap.includes('#Recovered')))
+})
+
+test('S4-5: 0-byte orphan files are deleted and all-empty groups create no job', async (t) => {
+  const { logger } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  fs.mkdirSync('temp/c1', { recursive: true })
+  fs.writeFileSync('temp/c1/2026-12-10 20-00-00.mp3', Buffer.alloc(0))
+  fs.writeFileSync('temp/c1/u1-2026-12-10 20-00-00.mp3', Buffer.alloc(0))
+
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+  const summary = outbox.recoverAll()
+  assert.equal(summary.pending.count, 0)
+  assert.deepEqual(fs.readdirSync('temp/c1'), [], '0-byte files deleted and no job created')
+})
+
+test('S4-6: recording for a channel removed from config moves to temp/failed and notifies admin once', async (t) => {
+  const { logger, adminMessages } = setupEnv(t, { discordChannels: [] })
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  makeSegment('removed-chan')
+
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+  const summary = outbox.recoverAll()
+  await new Promise(setImmediate)
+  assert.equal(summary.pending.count, 0)
+  assert.ok(fs.existsSync('temp/failed/removed-chan/2026-12-10 20-00-00.mp3'))
+  // One notification per channel/job (sent to both discord & telegram admins in one call)
+  assert.equal(adminMessages.filter(([target]) => target === 'telegram').length, 1)
+})
+
+test('S4-7: backoff schedule is 1m, 5m, 15m, 1h, then hourly; restart runs immediately and preserves attempts', async (t) => {
+  const startNow = Date.parse('2026-12-10T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
+  const { logger } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const seg = makeSegment('c1', '2026-12-10 20-00-00', [])
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+
+  let tries = 0
+  app.telegram.sendFile = async () => {
+    tries++
+    throw new Error('transient network error')
+  }
+
+  outbox.enqueue(seg, { storageKey: 'c1', platform: 'discord', channelId: 'c1' })
+  // Attempt 1 fails → nextRetryAt = +1m
+  await outbox.runOnce()
+  assert.equal(tries, 1)
+  let job = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job.attempts, 1)
+  assert.equal(job.nextRetryAt - startNow, 1 * MIN)
+
+  // Before 1m: skipped
+  t.mock.timers.tick(59 * 1000)
+  await outbox.runOnce()
+  assert.equal(tries, 1)
+
+  // At 1m: Attempt 2 fails → +5m
+  t.mock.timers.tick(1000)
+  await outbox.runOnce()
+  assert.equal(tries, 2)
+  job = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job.attempts, 2)
+  assert.equal(job.nextRetryAt - Date.now(), 5 * MIN)
+
+  // At +5m: Attempt 3 fails → +15m
+  t.mock.timers.tick(5 * MIN)
+  await outbox.runOnce()
+  assert.equal(tries, 3)
+  job = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job.nextRetryAt - Date.now(), 15 * MIN)
+
+  // At +15m: Attempt 4 fails → +1h
+  t.mock.timers.tick(15 * MIN)
+  await outbox.runOnce()
+  assert.equal(tries, 4)
+  job = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job.nextRetryAt - Date.now(), 1 * HOUR)
+
+  // At +1h: Attempt 5 fails → still +1h
+  t.mock.timers.tick(1 * HOUR)
+  await outbox.runOnce()
+  assert.equal(tries, 5)
+  job = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job.nextRetryAt - Date.now(), 1 * HOUR)
+
+  // Restart immediately (only 5s later, well before 1h): first pass runs immediately and preserves attempts
+  t.mock.timers.tick(5000)
+  const outbox2 = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox2.stop())
+  outbox2.recoverAll()
+  await outbox2.runOnce()
+  assert.equal(tries, 6, 'restart runs immediately ignoring backoff')
+  job = JSON.parse(fs.readFileSync(`temp/c1/${seg.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job.attempts, 6, 'attempts continued across restart')
+})
+
+test('S4-8: permanent failure on 3 consecutive 4xx (non-408/429); 429 respects retry_after; statusless error is transient', async (t) => {
+  const startNow = Date.parse('2026-12-10T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
+  const { logger, adminMessages } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+
+  // Part A: 429 with retry_after=120s waits at least 120s and is NOT permanent
+  const seg429 = makeSegment('c1', '2026-12-10 20-00-00', [])
+  outbox.enqueue(seg429, { storageKey: 'c1', platform: 'discord', channelId: 'c1' })
+  app.telegram.sendFile = async () => {
+    throw Object.assign(new Error('Too Many Requests'), { status: 429, retry_after: 120 })
+  }
+  await outbox.runOnce()
+  let job429 = JSON.parse(fs.readFileSync(`temp/c1/${seg429.audioFileName}.job.json`, 'utf8'))
+  assert.equal(job429.state, 'pending')
+  assert.ok(job429.nextRetryAt - Date.now() >= 120_000, 'must wait at least retry_after')
+
+  // Clean seg429 so Part B runs cleanly
+  fs.rmSync('temp/c1', { recursive: true, force: true })
+
+  // Part B: 3 consecutive 413 errors → permanent failure
+  const seg413 = makeSegment('c1', '2026-12-10 20-05-00', [])
+  outbox.enqueue(seg413, { storageKey: 'c1', platform: 'discord', channelId: 'c1' })
+  app.telegram.sendFile = async () => {
+    throw Object.assign(new Error('Payload Too Large'), { status: 413 })
+  }
+  await outbox.runOnce()
+  assert.ok(fs.existsSync(`temp/c1/${seg413.audioFileName}.job.json`), 'still pending after 1st 4xx')
+  t.mock.timers.tick(1 * MIN)
+  await outbox.runOnce()
+  assert.ok(fs.existsSync(`temp/c1/${seg413.audioFileName}.job.json`), 'still pending after 2nd 4xx')
+  t.mock.timers.tick(5 * MIN)
+  await outbox.runOnce()
+  assert.ok(!fs.existsSync(`temp/c1/${seg413.audioFileName}.job.json`), 'moved out of channel dir after 3rd 4xx')
+  assert.ok(fs.existsSync(`temp/failed/c1/${seg413.audioFileName}.job.json`), 'moved to temp/failed')
+  assert.equal(JSON.parse(fs.readFileSync(`temp/failed/c1/${seg413.audioFileName}.job.json`, 'utf8')).state, 'failed')
+  assert.ok(adminMessages.some(([, text]) => text.includes('temp/failed/c1')))
+
+  // Part C: statusless error after 3 tries stays pending (transient)
+  const segNoStatus = makeSegment('c1', '2026-12-10 20-10-00', [])
+  outbox.enqueue(segNoStatus, { storageKey: 'c1', platform: 'discord', channelId: 'c1' })
+  app.telegram.sendFile = async () => {
+    throw new Error('ECONNRESET')
+  }
+  await outbox.runOnce()
+  t.mock.timers.tick(1 * MIN)
+  await outbox.runOnce()
+  t.mock.timers.tick(5 * MIN)
+  await outbox.runOnce()
+  assert.ok(fs.existsSync(`temp/c1/${segNoStatus.audioFileName}.job.json`), 'statusless errors remain transient')
+})
+
+test('S4-9: job older than 72 hours becomes permanently failed with location and deletion date in admin notice', async (t) => {
+  const startNow = Date.parse('2026-12-10T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
+  const { logger, adminMessages } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+
+  const seg = makeSegment('c1', '2026-12-10 20-00-00', [])
+  outbox.enqueue(seg, { storageKey: 'c1', platform: 'discord', channelId: 'c1' })
+  t.mock.timers.tick(72 * HOUR + 1000)
+
+  await outbox.runOnce()
+  assert.ok(fs.existsSync(`temp/failed/c1/${seg.audioFileName}`))
+  const notice = adminMessages.find(([target]) => target === 'telegram')?.[1] ?? ''
+  assert.ok(notice.includes('temp/failed/c1'), `notice missing path: ${notice}`)
+  assert.match(notice, /2026-12-20/, `notice missing expected 7-day deletion date: ${notice}`)
+})
+
+test('S4-10: temp/failed deletes after 7 days (keeps under 7 days); legacy temp/kept deletes after 7 days without resending', async (t) => {
+  const now = Date.parse('2026-12-14T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now })
+  const { logger, uploads } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+
+  fs.mkdirSync('temp/failed/c1', { recursive: true })
+  fs.writeFileSync('temp/failed/c1/old.mp3', 'x')
+  fs.writeFileSync(
+    'temp/failed/c1/old.mp3.job.json',
+    JSON.stringify({ version: 1, channelId: 'c1', storageKey: 'c1', platform: 'discord', start: 's', end: 'e', tags: [], audioFileName: 'old.mp3', perUserFiles: [], state: 'failed', sent: [], attempts: 3, createdAt: now - 10 * DAY, failedAt: now - 8 * DAY, recovered: false })
+  )
+  fs.writeFileSync('temp/failed/c1/recent.mp3', 'x')
+  fs.writeFileSync(
+    'temp/failed/c1/recent.mp3.job.json',
+    JSON.stringify({ version: 1, channelId: 'c1', storageKey: 'c1', platform: 'discord', start: 's', end: 'e', tags: [], audioFileName: 'recent.mp3', perUserFiles: [], state: 'failed', sent: [], attempts: 3, createdAt: now - 4 * DAY, failedAt: now - 3 * DAY, recovered: false })
+  )
+
+  fs.mkdirSync('temp/kept/old-run/c1', { recursive: true })
+  fs.writeFileSync('temp/kept/old-run/c1/a.mp3', 'x')
+  const eightDaysAgo = new Date(now - 8 * DAY)
+  fs.utimesSync('temp/kept/old-run', eightDaysAgo, eightDaysAgo)
+
+  fs.mkdirSync('temp/kept/recent-run/c1', { recursive: true })
+  fs.writeFileSync('temp/kept/recent-run/c1/b.mp3', 'x')
+  const twoDaysAgo = new Date(now - 2 * DAY)
+  fs.utimesSync('temp/kept/recent-run', twoDaysAgo, twoDaysAgo)
+
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+  outbox.recoverAll()
+  await outbox.runOnce()
+
+  assert.ok(!fs.existsSync('temp/failed/c1/old.mp3'), 'failed > 7d deleted')
+  assert.ok(!fs.existsSync('temp/failed/c1/old.mp3.job.json'), 'failed job > 7d deleted')
+  assert.ok(fs.existsSync('temp/failed/c1/recent.mp3'), 'failed < 7d kept')
+  assert.ok(!fs.existsSync('temp/kept/old-run'), 'kept > 7d deleted')
+  assert.ok(fs.existsSync('temp/kept/recent-run'), 'kept < 7d kept')
+  assert.equal(uploads.length, 0, 'legacy temp/kept must never be resent')
+})
+
+test('S4-11: live delivery and scheduler never send the same job concurrently; scheduler runs one job at a time', async (t) => {
+  const { logger } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const { Delivery } = require('../dist/Delivery/Delivery')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  app.outbox = outbox
+  t.after(() => outbox.stop())
+
+  const seg1 = makeSegment('c1', '2026-12-10 20-00-00', [])
+  let releaseFirst
+  let activeUploads = 0
+  let maxConcurrent = 0
+  let seg1Count = 0
+  app.telegram.sendFile = async (_id, _cap, file) => {
+    activeUploads++
+    maxConcurrent = Math.max(maxConcurrent, activeUploads)
+    if (file.name === seg1.audioFileName) {
+      seg1Count++
+      await new Promise((r) => (releaseFirst = r))
+    }
+    activeUploads--
+  }
+
+  const delivery = new Delivery(app.config.discord.channels[0], logger, () => undefined, { storageKey: 'c1', platform: 'discord', outbox })
+  const livePromise = delivery.deliver(seg1)
+  await new Promise(setImmediate)
+
+  // While live upload of seg1 is in flight, runOnce() must skip seg1 (mutex)
+  await outbox.runOnce()
+  assert.equal(seg1Count, 1, 'scheduler must not concurrently send active live job')
+  releaseFirst()
+  await livePromise
+  assert.equal(maxConcurrent, 1)
+})
+
+test('S4-12: startup summary reports N jobs and X MB; silent when none pending', async (t) => {
+  const { logger } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const outboxEmpty = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outboxEmpty.stop())
+  const s0 = outboxEmpty.recoverAll()
+  assert.equal(s0.pending.count, 0)
+  assert.equal(outboxEmpty.formatStartupSummary(s0), undefined)
+
+  makeSegment('c1', '2026-12-10 20-00-00', [])
+  const outboxWithJob = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outboxWithJob.stop())
+  const s1 = outboxWithJob.recoverAll()
+  assert.equal(s1.pending.count, 1)
+  const text = outboxWithJob.formatStartupSummary(s1)
+  assert.match(text, /1 份錄音/)
+  assert.match(text, /MB/)
+  assert.match(text, /正在重送/)
+})
+
+test('S4-13: watchDiskSpace notifies once below threshold with pending and failed counts, then again after recovery', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const appPath = require.resolve('../dist/App/App')
+  const savedAppStub = require.cache[appPath]
+  delete require.cache[appPath]
+  t.after(() => {
+    require.cache[appPath] = savedAppStub
+  })
+  const { watchDiskSpace } = require('../dist/App/App')
+  const notified = []
+  const watch = { path: '.', minFreeBytes: Number.POSITIVE_INFINITY, everyMs: 1000 }
+  const timer = watchDiskSpace(
+    fakeLogger(),
+    (msg) => notified.push(msg),
+    watch,
+    () => ({ pending: { count: 3, bytes: 2 * 1024 * 1024 }, failed: { count: 1, bytes: 512 * 1024 } })
+  )
+  t.after(() => clearInterval(timer))
+
+  t.mock.timers.tick(1000)
+  t.mock.timers.tick(1000)
+  assert.equal(notified.length, 1)
+  assert.match(notified[0], /待送 3 份/)
+  assert.match(notified[0], /失敗 1 份/)
+
+  watch.minFreeBytes = 0
+  t.mock.timers.tick(1000)
+  watch.minFreeBytes = Number.POSITIVE_INFINITY
+  t.mock.timers.tick(1000)
+  assert.equal(notified.length, 2)
+})
+
+test('S4-14: outbox admin notifications and logs never leak tokens', async (t) => {
+  const startNow = Date.parse('2026-12-10T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
+  const { logger, adminMessages, logs } = setupEnv(t)
+  const { registerSecret } = require('../dist/Shared/Redact')
+  registerSecret(FAKE_DC_TOKEN)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+
+  const seg = makeSegment('c1', '2026-12-10 20-00-00', [])
+  outbox.enqueue(seg, { storageKey: 'c1', platform: 'discord', channelId: 'c1' })
+  app.telegram.sendFile = async () => {
+    throw Object.assign(new Error(`failed at https://api/bot${FAKE_TG_TOKEN}/sendAudio with ${FAKE_DC_TOKEN}`), { status: 400 })
+  }
+
+  await outbox.runOnce()
+  t.mock.timers.tick(1 * MIN)
+  await outbox.runOnce()
+  t.mock.timers.tick(5 * MIN)
+  await outbox.runOnce()
+
+  const allText = `${JSON.stringify(adminMessages)}\n${JSON.stringify(logs)}`
+  assert.ok(adminMessages.length > 0)
+  assert.ok(!allText.includes(FAKE_TG_TOKEN), 'telegram token leaked in outbox output')
+  assert.ok(!allText.includes(FAKE_DC_TOKEN), 'discord token leaked in outbox output')
+  assert.ok(allText.includes('[redacted]'))
+})

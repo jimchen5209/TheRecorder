@@ -105,16 +105,11 @@ test('close waits for a segment still being sent, and a failed one does not reje
   assert.equal(closed, true)
 })
 
-test('stale cleanup removes recordings older than 7 days, runs while stopped, and ends with close', async () => {
+test('close leaves unsent files in the channel folder for Outbox rather than deleting them on a 7-day timer', async () => {
   const { session } = setup()
-  fs.writeFileSync('temp/k/old.mp3', 'x')
+  fs.writeFileSync('temp/k/unsent.mp3', 'x')
   session.stop()
-  await runFor(6 * DAY, HOUR)
-  assert.ok(fs.existsSync('temp/k/old.mp3'), 'kept for 7 days')
-  await runFor(2 * DAY, HOUR)
-  assert.ok(!fs.existsSync('temp/k/old.mp3'))
-  await session.close()
-  fs.writeFileSync('temp/k/later.mp3', 'x')
   await runFor(8 * DAY, HOUR)
-  assert.ok(fs.existsSync('temp/k/later.mp3'), 'no cleanup after close')
+  assert.ok(fs.existsSync('temp/k/unsent.mp3'), 'Outbox owns retention, not RecordingSession')
+  await session.close()
 })

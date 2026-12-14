@@ -1,5 +1,5 @@
 import { Status } from 'status-client'
-import { createApp, keepLeftovers, stopApp, watchDiskSpace } from './App/App'
+import { createApp, stopApp, watchDiskSpace } from './App/App'
 import { sendAdminMessage } from './Delivery/Delivery'
 
 let quitting = false
@@ -11,13 +11,17 @@ if (app.config.logging.debug) app.mainLogger.settings.minLevel = 0 // Silly
 
 const status = new Status('fx-recorder')
 
-// Recordings left by an earlier run are set aside before any platform starts recording, not sent again
-const leftovers = keepLeftovers()
-if (leftovers.files.length > 0) {
-  const message = `${leftovers.files.length} recording file(s) left by an earlier run were moved to ${leftovers.dir}, not sent`
-  logger.warn(`${message}: ${leftovers.files.join(', ')}`)
-  // Telegram admins only: Discord and Fluxer are not connected yet
-  sendAdminMessage(undefined, logger, message)
+// Unsent recordings from an earlier run stay in temp/ and are queued for automatic resend
+const outbox = app.outbox
+if (outbox) {
+  const recovered = outbox.recoverAll()
+  const summary = outbox.formatStartupSummary(recovered)
+  if (summary) {
+    logger.warn(summary)
+    // Telegram admins only: Discord and Fluxer are not connected yet
+    sendAdminMessage(undefined, logger, summary)
+  }
+  outbox.start()
 }
 
 // Start the bot. Discord is off only when its token is empty and a Fluxer instance is enabled
@@ -53,7 +57,7 @@ const debugMemoryInterval = setInterval(() => {
   })
 }, 30 * 1000)
 
-const diskInterval = watchDiskSpace(logger, (message) => sendAdminMessage(app.discord?.client, logger, message))
+const diskInterval = watchDiskSpace(logger, (message) => sendAdminMessage(app.discord?.client, logger, message), undefined, outbox ? () => outbox.getStats() : undefined)
 
 // Graceful shutdown: up to a minute for the recordings to be sent; a second signal quits at once
 const stop = () => {
@@ -67,6 +71,7 @@ const stop = () => {
   logger.info('Shutting down...')
   clearInterval(debugMemoryInterval)
   clearInterval(diskInterval)
+  outbox?.stop()
   stopApp(app, 60 * 1000).then((drained) => {
     if (drained) logger.info('All services shut down gracefully. Exiting.')
     else logger.warn('Graceful shutdown timed out. Force quitting...')

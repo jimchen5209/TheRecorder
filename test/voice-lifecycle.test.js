@@ -64,13 +64,12 @@ const discordVoice = (client) => {
   return voice
 }
 
-test('DiscordVoice: stale cleanup goes on after the channel empties (a pause)', async () => {
+test('DiscordVoice: unsent files stay in the channel folder across pauses (Outbox owns cleanup)', async () => {
   const voice = discordVoice(fakeDiscord())
-  fs.writeFileSync('temp/chan1/old.mp3', 'x')
+  fs.writeFileSync('temp/chan1/unsent.mp3', 'x')
   voice.stopSession('chan1', connection)
-  // Older than 7 days by the time cleanup runs
   await runFor(8 * 24 * HOUR, HOUR)
-  assert.ok(!fs.existsSync('temp/chan1/old.mp3'), 'stale file removed after the pause')
+  assert.ok(fs.existsSync('temp/chan1/unsent.mp3'), 'RecordingSession no longer deletes stale files')
   await stopVoice(voice)
 })
 

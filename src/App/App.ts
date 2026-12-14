@@ -1,5 +1,6 @@
-import { mkdirSync, readdirSync, renameSync, rmSync, statfsSync, statSync } from 'node:fs'
+import { statfsSync } from 'node:fs'
 import { type ILogObj, Logger } from 'tslog'
+import { Outbox, type OutboxStats } from '../Delivery/Outbox'
 import { Discord } from '../Discord/Discord'
 import type { Fluxer } from '../Fluxer/Fluxer'
 import { Config, loggerOptions } from '../Shared/Config'
@@ -14,6 +15,7 @@ export interface App {
   discord: Discord | undefined
   // Added by index.ts as each instance starts
   fluxer: Fluxer[]
+  outbox?: Outbox
 }
 
 let app: App | undefined
@@ -25,43 +27,15 @@ export function createApp(): App {
   const config = new Config(mainLogger)
   const telegram = new Telegram(config.telegram, mainLogger)
   const discord = config.discordEnabled ? new Discord(config.discord, mainLogger) : undefined
+  const outbox = new Outbox({ logger: mainLogger })
 
-  app = { mainLogger, config, telegram, discord, fluxer: [] }
+  app = { mainLogger, config, telegram, discord, fluxer: [], outbox }
   return app
 }
 
 export function getApp(): App {
   if (!app) throw new Error('getApp() called before createApp()')
   return app
-}
-
-// Kept recordings are removed after this long, at startup (the same age stale cleanup uses)
-const KEEP_MS = 7 * 24 * 60 * 60 * 1000
-
-// Recordings an earlier run left in temp/ (not sent, or cut off) move to temp/kept/<time>/: not deleted at startup and
-// never sent again. Kept folders older than 7 days are removed. Returns the folder and the files moved there.
-export function keepLeftovers(temp = 'temp', now = Date.now()) {
-  const kept = `${temp}/kept`
-  mkdirSync(kept, { recursive: true })
-  for (const old of readdirSync(kept)) {
-    if (now - statSync(`${kept}/${old}`).mtimeMs > KEEP_MS) rmSync(`${kept}/${old}`, { recursive: true })
-  }
-  const dir = `${kept}/${new Date(now).toISOString().replace(/[:.]/g, '-')}`
-  const files: string[] = []
-  for (const entry of readdirSync(temp, { withFileTypes: true })) {
-    if (entry.name === 'kept') continue
-    const path = `${temp}/${entry.name}`
-    const inside = entry.isDirectory() ? readdirSync(path).map((name) => `${entry.name}/${name}`) : [entry.name]
-    // An empty channel folder has nothing to keep
-    if (inside.length === 0) {
-      rmSync(path, { recursive: true })
-      continue
-    }
-    mkdirSync(dir, { recursive: true })
-    renameSync(path, `${dir}/${entry.name}`)
-    files.push(...inside)
-  }
-  return { dir, files }
 }
 
 export interface DiskWatch {
@@ -75,14 +49,15 @@ export interface DiskWatch {
 export function watchDiskSpace(
   logger: Logger<ILogObj>,
   notify: (message: string) => unknown,
-  watch: DiskWatch = { path: 'temp', minFreeBytes: 1024 ** 3, everyMs: 10 * 60 * 1000 }
+  watch: DiskWatch = { path: 'temp', minFreeBytes: 1024 ** 3, everyMs: 10 * 60 * 1000 },
+  stats?: () => OutboxStats
 ) {
   let low = false
   return setInterval(() => {
     let free: number
     try {
-      const stats = statfsSync(watch.path)
-      free = stats.bavail * stats.bsize
+      const fsStats = statfsSync(watch.path)
+      free = fsStats.bavail * fsStats.bsize
     } catch (error) {
       logger.warn(`Could not check the free disk space for ${watch.path}: ${error instanceof Error ? error.message : error}`)
       return
@@ -93,14 +68,20 @@ export function watchDiskSpace(
     }
     if (low) return
     low = true
-    const message = `Only ${(free / 1024 ** 3).toFixed(2)} GiB of disk space left for recordings in ${watch.path}`
+    let message = `Only ${(free / 1024 ** 3).toFixed(2)} GiB of disk space left for recordings in ${watch.path}`
+    if (stats) {
+      const s = stats()
+      const pendingMb = (s.pending.bytes / (1024 * 1024)).toFixed(2)
+      const failedMb = (s.failed.bytes / (1024 * 1024)).toFixed(2)
+      message += ` (待送 ${s.pending.count} 份 / ${pendingMb} MB，失敗 ${s.failed.count} 份 / ${failedMb} MB)`
+    }
     logger.warn(message)
     notify(message)
   }, watch.everyMs)
 }
 
 // Stops every platform and waits for their recordings to be sent, then Telegram. False when that took longer than
-// deadlineMs; what is not sent by then stays in temp/.
+// deadlineMs; what is not sent by then stays in temp/ as pending outbox jobs.
 export async function stopApp(app: App, deadlineMs: number) {
   let timer: NodeJS.Timeout | undefined
   const timedOut = new Promise<false>((resolve) => {
