@@ -57,10 +57,13 @@ test('keepLeftovers: an earlier run’s recordings move to temp/kept/<time>/, em
   fs.mkdirSync('temp/fluxer-official-c2')
   fs.mkdirSync('temp/kept/old', { recursive: true })
   fs.mkdirSync('temp/kept/recent')
-  const old = new Date(Date.now() - 8 * DAY)
-  fs.utimesSync('temp/kept/old', old, old)
-
+  // Ages count from the now given, not the machine clock, or the test breaks a week after this date
   const now = Date.parse('2026-11-14T13:00:00.000Z')
+  const old = new Date(now - 8 * DAY)
+  fs.utimesSync('temp/kept/old', old, old)
+  const recent = new Date(now - DAY)
+  fs.utimesSync('temp/kept/recent', recent, recent)
+
   const { dir, files } = keepLeftovers('temp', now)
   assert.equal(dir, 'temp/kept/2026-11-14T13-00-00-000Z')
   assert.deepEqual(files.sort(), ['c1/a.mp3', 'c1/u1-a.mp3'])
