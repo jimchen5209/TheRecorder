@@ -109,11 +109,14 @@ function managerOf(client, own = () => []) {
 }
 const server = (data) => ({ connection_id: 'conn', channel_id: 'v1', endpoint: 'voice.example', token: 'lk', ...data })
 
-test('join: leaves the bot’s stray connections in the channel, then asks to join with a mutation id', () => {
+// Verifies join leaves stray connections without e2ee_capable, and joins with mutation_id + e2ee_capable: true (no bot field)
+test('join: leaves the bot’s stray connections in the channel, then asks to join with a mutation id and e2ee_capable', () => {
   const client = fakeClient()
   const connection = managerOf(client, () => ['old']).join('1', 'v1')
   assert.deepEqual(client.sent[0], [0, { guild_id: '1', self_mute: false, self_deaf: false, channel_id: null, connection_id: 'old' }])
-  assert.deepEqual(client.sent[1], [0, { guild_id: '1', self_mute: false, self_deaf: false, channel_id: 'v1', mutation_id: connection.mutationId }])
+  assert.equal('e2ee_capable' in client.sent[0][1], false, 'leave payload must not include e2ee_capable')
+  assert.deepEqual(client.sent[1], [0, { guild_id: '1', self_mute: false, self_deaf: false, channel_id: 'v1', mutation_id: connection.mutationId, e2ee_capable: true }])
+  assert.equal('bot' in client.sent[1][1], false, 'join payload must not include bot')
 })
 
 test('join: the shard comes from the guild id', () => {

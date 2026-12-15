@@ -19,6 +19,8 @@ interface VoiceStateData {
   connection_id?: string
   // biome-ignore lint/style/useNamingConvention: Fluxer field name
   mutation_id?: string
+  // biome-ignore lint/style/useNamingConvention: Fluxer field name
+  e2ee_capable?: boolean
 }
 
 interface VoiceServerData {
@@ -90,7 +92,7 @@ export class FluxerVoiceManager {
 
   public sendJoin(guildId: string, channelId: string, mutationId: string) {
     // biome-ignore lint/style/useNamingConvention: Fluxer field names
-    this.sendVoiceState(guildId, { channel_id: channelId, mutation_id: mutationId })
+    this.sendVoiceState(guildId, { channel_id: channelId, mutation_id: mutationId, e2ee_capable: true })
   }
 
   public sendLeave(guildId: string, connectionId: string) {
