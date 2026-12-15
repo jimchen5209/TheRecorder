@@ -6,6 +6,15 @@ const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { stubApp, stubModule, fakeLogger, useTempCwd, channel } = require('./helpers')
 
+// Captured before t.mock.timers mocks setTimeout, so tests can wait for real threadpool PBKDF2 work without busy-spinning
+const realSetTimeout = globalThis.setTimeout
+async function waitForFrameKey(voice, timeoutMs = 5000) {
+  const deadline = process.hrtime.bigint() + BigInt(timeoutMs) * 1_000_000n
+  while (!voice.frameKey && process.hrtime.bigint() < deadline) {
+    await new Promise((resolve) => realSetTimeout(resolve, 5))
+  }
+}
+
 stubApp()
 class FakeSession extends EventEmitter {
   static made = []
@@ -96,7 +105,7 @@ test('the media key of the latest grant becomes the frame key; an older key deri
   const expected = await deriveFrameKey('key-b')
   // PBKDF2 runs on the thread pool, outside the mocked timers; another derivation of key-a outlasts the first one
   await deriveFrameKey('key-a')
-  for (let i = 0; i < 100 && !voice.frameKey; i++) await new Promise((resolve) => setImmediate(resolve))
+  await waitForFrameKey(voice)
   assert.deepEqual(voice.frameKey, expected)
   conn.leave()
   assert.equal(voice.frameKey, undefined)
@@ -119,7 +128,7 @@ test('FluxerVoice: rotating e2eeKey retains previous key for 10s (and during der
 
   keyed('key-old')
   const keyOld = await deriveFrameKey('key-old')
-  for (let i = 0; i < 100 && !voice.frameKey; i++) await new Promise((resolve) => setImmediate(resolve))
+  await waitForFrameKey(voice)
   assert.deepEqual(voice.frameKey, keyOld)
 
   const pt = Buffer.from([0xf8, 0xff, 0xfe])
@@ -131,7 +140,7 @@ test('FluxerVoice: rotating e2eeKey retains previous key for 10s (and during der
   assert.deepEqual(decryptFrame(voice.keyRing, encOld), pt, 'old key still decrypts while new key derives')
 
   const keyNew = await deriveFrameKey('key-new')
-  for (let i = 0; i < 100 && !voice.frameKey; i++) await new Promise((resolve) => setImmediate(resolve))
+  await waitForFrameKey(voice)
   assert.deepEqual(voice.frameKey, keyNew)
 
   const encNew = encrypt(keyNew, pt)
