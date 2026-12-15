@@ -17,28 +17,60 @@ export function deriveFrameKey(sharedKey: string): Promise<Buffer> {
   return promisify(pbkdf2)(sharedKey, SALT, ITERATIONS, KEY_BYTES, 'sha256')
 }
 
+export const PREVIOUS_KEY_GRACE_MS = 10_000
+
+export interface FrameKeyRing {
+  current: Buffer | undefined
+  previous: Buffer | undefined
+  previousUntil: number
+}
+
+export type FrameKeyInput = Buffer | FrameKeyRing | undefined
+
 export interface DecryptedFrame {
   payload: Buffer
   keyIndex: number
 }
 
+function candidateKeys(keys: FrameKeyInput): Buffer[] {
+  if (!keys) return []
+  if (Buffer.isBuffer(keys)) return [keys]
+  const out: Buffer[] = []
+  if (keys.current) out.push(keys.current)
+  if (keys.previous && Date.now() < keys.previousUntil) out.push(keys.previous)
+  return out
+}
+
 // header | ciphertext | tag | IV | IV length | key index  ->  { payload: header | plaintext, keyIndex }.
-// Throws when the frame does not authenticate. Non-zero key indices are still tried with the current key (GCM rejects wrong keys).
-export function decryptFrameWithKeyIndex(key: Buffer | undefined, frame: Buffer): DecryptedFrame {
+// Throws when the frame does not authenticate. Non-zero key indices are still tried with the active key(s) (GCM rejects wrong keys).
+export function decryptFrameWithKeyIndex(keys: FrameKeyInput, frame: Buffer): DecryptedFrame {
   // Empty frames (DTX) are not encrypted
   if (frame.length === 0) return { payload: frame, keyIndex: 0 }
-  if (!key) throw new Error('the frame key is not ready')
+  const candidates = candidateKeys(keys)
+  if (candidates.length === 0) throw new Error('the frame key is not ready')
   const ivStart = frame.length - TRAILER_BYTES - IV_BYTES
   if (ivStart - TAG_BYTES < HEADER_BYTES || frame[frame.length - TRAILER_BYTES] !== IV_BYTES) throw new Error('not an encrypted frame')
   const keyIndex = frame[frame.length - 1]
   const header = frame.subarray(0, HEADER_BYTES)
-  const decipher = createDecipheriv('aes-128-gcm', key, frame.subarray(ivStart, ivStart + IV_BYTES))
-  decipher.setAAD(header)
-  decipher.setAuthTag(frame.subarray(ivStart - TAG_BYTES, ivStart))
-  const payload = Buffer.concat([header, decipher.update(frame.subarray(HEADER_BYTES, ivStart - TAG_BYTES)), decipher.final()])
-  return { payload, keyIndex }
+  const iv = frame.subarray(ivStart, ivStart + IV_BYTES)
+  const ciphertext = frame.subarray(HEADER_BYTES, ivStart - TAG_BYTES)
+  const authTag = frame.subarray(ivStart - TAG_BYTES, ivStart)
+
+  let lastError: unknown
+  for (const key of candidates) {
+    try {
+      const decipher = createDecipheriv('aes-128-gcm', key, iv)
+      decipher.setAAD(header)
+      decipher.setAuthTag(authTag)
+      const payload = Buffer.concat([header, decipher.update(ciphertext), decipher.final()])
+      return { payload, keyIndex }
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError
 }
 
-export function decryptFrame(key: Buffer | undefined, frame: Buffer): Buffer {
-  return decryptFrameWithKeyIndex(key, frame).payload
+export function decryptFrame(keys: FrameKeyInput, frame: Buffer): Buffer {
+  return decryptFrameWithKeyIndex(keys, frame).payload
 }

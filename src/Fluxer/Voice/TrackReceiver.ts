@@ -2,7 +2,7 @@ import { OpusEncoder } from '@discordjs/opus'
 import type { ILogObj, Logger } from 'tslog'
 import type { MediaStreamTrack } from 'werift'
 import type { Recorder } from '../../Recording/Recorder'
-import { decryptFrameWithKeyIndex } from './FrameDecryptor'
+import { decryptFrameWithKeyIndex, type FrameKeyInput } from './FrameDecryptor'
 import type { RemoteTrackInfo } from './LiveKitSession'
 
 // Logged at debug when the RTP timestamps of a track jump by more than this, for lining tracks up later
@@ -26,8 +26,8 @@ export class TrackReceiver {
     recorder: Recorder,
     isActive: () => boolean,
     logger: Logger<ILogObj>,
-    // The channel's frame key, for a track whose publisher encrypts its frames
-    frameKey: () => Buffer | undefined
+    // The channel's frame key(s), for a track whose publisher encrypts its frames
+    frameKey: () => FrameKeyInput
   ) {
     this.sourceId = `${info.connectionId}:${info.trackSid}`
     track.onReceiveRtp.subscribe((packet) => {

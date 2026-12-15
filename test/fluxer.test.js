@@ -251,6 +251,33 @@ test('FrameDecryptor & TrackReceiver: non-zero key index decrypts with current k
   assert.ok(records.some(([level, msg]) => level === 'warn' && /failed to decode/.test(String(msg))))
 })
 
+// Verifies key rotation grace window: tries current key first, falls back to previous key within grace period (including while current is deriving), rejects after expiry
+test('FrameDecryptor: key ring decrypts with previous key during 10s grace window and while new key derives, then rejects after expiry', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { decryptFrame, PREVIOUS_KEY_GRACE_MS } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  assert.equal(PREVIOUS_KEY_GRACE_MS, 10_000)
+
+  const oldKey = crypto.randomBytes(16)
+  const newKey = crypto.randomBytes(16)
+  const frame = Buffer.from([0xf8, 0xff, 0xfe])
+  const encOld = encryptFrame(oldKey, frame)
+  const encNew = encryptFrame(newKey, frame)
+
+  // While new key is still deriving (current === undefined), previous key still decrypts
+  const derivingRing = { current: undefined, previous: oldKey, previousUntil: Date.now() + PREVIOUS_KEY_GRACE_MS }
+  assert.deepEqual(decryptFrame(derivingRing, encOld), frame, 'previous key works while new key is deriving')
+
+  // Once new key is ready, both new and old frames decrypt within the 10s grace period
+  const activeRing = { current: newKey, previous: oldKey, previousUntil: Date.now() + PREVIOUS_KEY_GRACE_MS }
+  assert.deepEqual(decryptFrame(activeRing, encNew), frame, 'current key decrypts')
+  assert.deepEqual(decryptFrame(activeRing, encOld), frame, 'previous key decrypts within 10s')
+
+  // After 10s expiry, old key is no longer accepted while new key still works
+  t.mock.timers.tick(PREVIOUS_KEY_GRACE_MS)
+  assert.deepEqual(decryptFrame(activeRing, encNew), frame, 'current key still decrypts after grace expiry')
+  assert.throws(() => decryptFrame(activeRing, encOld), 'previous key rejected after 10s grace window')
+})
+
 test('TrackReceiver: the first five packets of a track are logged at debug with their header and first bytes', { skip: skipOpus }, () => {
   const { TrackReceiver } = require('../dist/Fluxer/Voice/TrackReceiver')
   let onRtp

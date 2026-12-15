@@ -102,6 +102,55 @@ test('the media key of the latest grant becomes the frame key; an older key deri
   assert.equal(voice.frameKey, undefined)
 })
 
+// Verifies FluxerVoice keeps the previous key for 10s on key rotation (including during PBKDF2 derivation) and clears both keys on leave
+test('FluxerVoice: rotating e2eeKey retains previous key for 10s (and during derivation) and clears both on leave', async (t) => {
+  const crypto = require('node:crypto')
+  const { deriveFrameKey, decryptFrame, PREVIOUS_KEY_GRACE_MS } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  const { voice, conn } = await recording(t)
+  const keyed = (e2eeKey) => conn.emit('grant', { endpoint: 'voice.example', token: 't1', connectionId: 'conn', e2eeKey })
+
+  const encrypt = (key, pt) => {
+    const iv = crypto.randomBytes(12)
+    const cipher = crypto.createCipheriv('aes-128-gcm', key, iv)
+    cipher.setAAD(pt.subarray(0, 1))
+    const body = Buffer.concat([cipher.update(pt.subarray(1)), cipher.final(), cipher.getAuthTag()])
+    return Buffer.concat([pt.subarray(0, 1), body, iv, Buffer.from([12, 0])])
+  }
+
+  keyed('key-old')
+  const keyOld = await deriveFrameKey('key-old')
+  for (let i = 0; i < 100 && !voice.frameKey; i++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(voice.frameKey, keyOld)
+
+  const pt = Buffer.from([0xf8, 0xff, 0xfe])
+  const encOld = encrypt(keyOld, pt)
+
+  // Rotate key: immediately before new key finishes deriving, previous key still decrypts
+  keyed('key-new')
+  assert.equal(voice.frameKey, undefined, 'current key cleared while new key derives')
+  assert.deepEqual(decryptFrame(voice.keyRing, encOld), pt, 'old key still decrypts while new key derives')
+
+  const keyNew = await deriveFrameKey('key-new')
+  for (let i = 0; i < 100 && !voice.frameKey; i++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(voice.frameKey, keyNew)
+
+  const encNew = encrypt(keyNew, pt)
+  assert.deepEqual(decryptFrame(voice.keyRing, encNew), pt, 'new key decrypts')
+  assert.deepEqual(decryptFrame(voice.keyRing, encOld), pt, 'old key decrypts within 10s grace window')
+
+  // Advance past 10s grace window: old key expires
+  t.mock.timers.tick(PREVIOUS_KEY_GRACE_MS + 1)
+  assert.throws(() => decryptFrame(voice.keyRing, encOld), 'old key rejected after 10s')
+  assert.deepEqual(decryptFrame(voice.keyRing, encNew), pt, 'new key still works')
+
+  // Rotate again then leave: both current and previous keys must be cleared
+  keyed('key-third')
+  conn.leave()
+  assert.equal(voice.frameKey, undefined)
+  assert.equal(voice.keyRing.current, undefined)
+  assert.equal(voice.keyRing.previous, undefined)
+})
+
 test('a token refresh grant for the same voice server keeps the room', async (t) => {
   const { conn } = await recording(t)
   grant(conn, 'voice.example', 't2')
