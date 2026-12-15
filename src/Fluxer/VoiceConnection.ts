@@ -242,6 +242,9 @@ export class FluxerVoice extends EventEmitter {
     // Checked here: the Recorder only sees the per-connection name below
     if (this.channelConfig.ignoreUsers.includes(info.userId)) return
     this.logger.info(`Receiving ${info.userId} (connection ${info.connectionId}, track ${info.trackSid})`)
+    if (info.encrypted && !this.e2eeKey) {
+      this.logger.warn(`Track ${info.trackSid} of ${info.userId} is encrypted, but no e2ee_key was received in the voice server grant; encrypted frames will be dropped`)
+    }
     // Per-user files are per connection: <userId>-<connectionId>-<start>.mp3, so one person on two devices gets two files
     new TrackReceiver(
       track,

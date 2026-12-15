@@ -264,6 +264,42 @@ test('tracks: one nobody can be named for is left out and logged, an ignored use
   assert.ok(records.some(([level, message]) => level === 'warn' && /could not be matched to a user \(ssrc 1\)/.test(message)))
 })
 
+// Warns once per encrypted track when the voice server grant omitted e2ee_key, without warning for plain tracks or when a key was granted
+test('FluxerVoice: warns once per encrypted track when grant has no e2ee_key', async (t) => {
+  let OpusEncoder
+  try {
+    ;({ OpusEncoder } = require('@discordjs/opus'))
+  } catch {
+    return t.skip('@discordjs/opus not installed')
+  }
+  assert.ok(OpusEncoder)
+  const { conn, records } = await recording(t)
+  const session = FakeSession.made[0]
+  const fakeTrack = () => ({ ssrc: 1, onReceiveRtp: { subscribe: () => undefined } })
+
+  // Plain track without e2ee_key: no missing-key warning
+  session.emit('track', fakeTrack(), { userId: 'u1', connectionId: 'c1', trackSid: 'TR_PLAIN', source: 'MICROPHONE', encrypted: false })
+  assert.equal(
+    records.filter(([level, message]) => level === 'warn' && /e2ee_key/.test(String(message))).length,
+    0,
+    'unencrypted track should not warn about missing e2ee_key'
+  )
+
+  // Encrypted track without e2ee_key: warns once for the track
+  session.emit('track', fakeTrack(), { userId: 'u1', connectionId: 'c1', trackSid: 'TR_ENC', source: 'MICROPHONE', encrypted: true })
+  const missingKeyWarns = records.filter(([level, message]) => level === 'warn' && /TR_ENC.*encrypted.*e2ee_key/.test(String(message)))
+  assert.equal(missingKeyWarns.length, 1, 'encrypted track without grant e2ee_key should emit one warning')
+
+  // Once a grant includes e2ee_key, encrypted tracks do not warn even before PBKDF2 finishes
+  conn.emit('grant', { endpoint: 'voice.example', token: 't1', connectionId: 'conn', e2eeKey: 'channel-secret' })
+  session.emit('track', fakeTrack(), { userId: 'u2', connectionId: 'c2', trackSid: 'TR_KEYED', source: 'MICROPHONE', encrypted: true })
+  assert.equal(
+    records.filter(([level, message]) => level === 'warn' && /TR_KEYED/.test(String(message))).length,
+    0,
+    'encrypted track with grant e2ee_key should not warn'
+  )
+})
+
 test('the channel emptying leaves; an unknown guild (no snapshot yet) changes nothing', async (t) => {
   let present = ['u1']
   const s = setup(t, () => present)
