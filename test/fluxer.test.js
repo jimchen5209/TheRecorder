@@ -278,7 +278,8 @@ test('FrameDecryptor: key ring decrypts with previous key during 10s grace windo
   assert.throws(() => decryptFrame(activeRing, encOld), 'previous key rejected after 10s grace window')
 })
 
-test('TrackReceiver: the first five packets of a track are logged at debug with their header and first bytes', { skip: skipOpus }, () => {
+// Verifies first-five RTP debug logs keep header metadata and size without leaking any raw audio payload bytes
+test('TrackReceiver: the first five packets of a track are logged at debug with header metadata and size, without payload bytes', { skip: skipOpus }, () => {
   const { TrackReceiver } = require('../dist/Fluxer/Voice/TrackReceiver')
   let onRtp
   const records = []
@@ -290,10 +291,13 @@ test('TrackReceiver: the first five packets of a track are logged at debug with 
     fakeLogger(records),
     () => undefined
   )
-  for (let i = 0; i < 7; i++) onRtp({ header: { timestamp: i * 960, payloadType: 111, padding: false, extension: true }, payload: Buffer.from([0xf8, 0xff, 0xfe]) })
+  const markerPayload = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe, 0xba, 0xbe])
+  for (let i = 0; i < 7; i++) onRtp({ header: { timestamp: i * 960, payloadType: 111, padding: false, extension: true }, payload: markerPayload })
   const logged = records.filter(([level, message]) => level === 'debug' && message.includes('RTP #')).map(([, message]) => message)
   assert.equal(logged.length, 5)
-  assert.equal(logged[0], 'Track c:T of u: RTP #1 pt=111 codec=audio/opus/111 padding=false extension=true size=3 head=f8fffe')
+  assert.equal(logged[0], 'Track c:T of u: RTP #1 pt=111 codec=audio/opus/111 padding=false extension=true size=8')
+  assert.ok(!logged.join('\n').includes('head='), 'debug log must not include head= field')
+  assert.ok(!logged.join('\n').includes('deadbeefcafebabe'), 'debug log must not leak payload hex')
 })
 
 // Found in U1 (seen live as "RTP gap of 89478475 ms"): a timestamp a little behind the last one wraps around to ~2^32/48 ms

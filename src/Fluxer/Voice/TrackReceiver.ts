@@ -7,7 +7,7 @@ import type { RemoteTrackInfo } from './LiveKitSession'
 
 // Logged at debug when the RTP timestamps of a track jump by more than this, for lining tracks up later
 const GAP_LOG_MS = 200
-// Packets per track logged at debug with their header and first payload bytes
+// Packets per track logged at debug with their RTP header metadata and payload size
 const LOG_FIRST_PACKETS = 5
 
 // One subscribed microphone track: Opus RTP decoded to 48 kHz stereo s16le, the PCM Discord's receiver gives, into the Recorder.
@@ -32,12 +32,12 @@ export class TrackReceiver {
     this.sourceId = `${info.connectionId}:${info.trackSid}`
     track.onReceiveRtp.subscribe((packet) => {
       if (!isActive()) return
-      // The first few packets of a track, to see what the server sends: plain Opus repeats the same TOC byte (first byte), encrypted media does not
+      // The first few packets of a track, to see RTP header metadata without logging audio payload bytes
       if (this.loggedPackets < LOG_FIRST_PACKETS) {
         this.loggedPackets++
         const { payloadType, padding, extension } = packet.header
         logger.debug(
-          `Track ${this.sourceId} of ${info.userId}: RTP #${this.loggedPackets} pt=${payloadType} codec=${track.codec?.mimeType}/${track.codec?.payloadType} padding=${padding} extension=${extension} size=${packet.payload.length} head=${packet.payload.subarray(0, 8).toString('hex')}`
+          `Track ${this.sourceId} of ${info.userId}: RTP #${this.loggedPackets} pt=${payloadType} codec=${track.codec?.mimeType}/${track.codec?.payloadType} padding=${padding} extension=${extension} size=${packet.payload.length}`
         )
       }
       const ts = packet.header.timestamp
