@@ -44,7 +44,7 @@ function stubModule(relative, exports) {
 // A throwaway cwd with temp/, as src/index.ts makes at startup; returns a cleanup function
 function useTempCwd() {
   const previous = process.cwd()
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-recorder-test-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'the-recorder-test-'))
   fs.mkdirSync(path.join(dir, 'temp'))
   process.chdir(dir)
   return {
