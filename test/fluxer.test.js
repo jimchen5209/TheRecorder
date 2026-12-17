@@ -278,6 +278,27 @@ test('FrameDecryptor: key ring decrypts with previous key during 10s grace windo
   assert.throws(() => decryptFrame(activeRing, encOld), 'previous key rejected after 10s grace window')
 })
 
+// Golden vectors produced by livekit-client@2.26.3 (FrameCryptor.encodeFunction, ExternalE2EEKeyProvider defaults: sharedKey true, ratchetWindowSize 0)
+// to lock wire-format compatibility without adding livekit-client to devDependencies
+test('FrameDecryptor: deriveFrameKey and decryptFrameWithKeyIndex match livekit-client@2.26.3 golden wire-format vectors', async () => {
+  const { deriveFrameKey, decryptFrameWithKeyIndex } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  const expectedPayload = Buffer.from('780102030405060708090a0b0c0d0e0f', 'hex')
+  const vectors = [
+    { keyIndex: 0, frame: '78dd5b6232a6c0bdb34e1e996ce6b33400d4eb54720c178bbb3696d759e9f75f11223344000003c0ffff047a0c00' },
+    { keyIndex: 1, frame: '78dd48cdd11f3997eb2e4fc8283f995ef2612748d86a48465037fe766b130dbb1122334400000780ffff7e4f0c01' }
+  ]
+
+  const key = await deriveFrameKey('fluxer-e2ee-golden-vector-key-v1')
+  assert.equal(key.toString('hex'), 'efb05dde3a3d404d975bf2120ea77616')
+
+  for (const { keyIndex, frame } of vectors) {
+    const decrypted = decryptFrameWithKeyIndex(key, Buffer.from(frame, 'hex'))
+    assert.deepEqual(decrypted.payload, expectedPayload, `payload of the key index ${keyIndex} vector`)
+    assert.equal(decrypted.keyIndex, keyIndex)
+    assert.throws(() => decryptFrameWithKeyIndex(crypto.randomBytes(16), Buffer.from(frame, 'hex')), `wrong key rejected for the key index ${keyIndex} vector`)
+  }
+})
+
 // Verifies first-five RTP debug logs keep header metadata and size without leaking any raw audio payload bytes
 test('TrackReceiver: the first five packets of a track are logged at debug with header metadata and size, without payload bytes', { skip: skipOpus }, () => {
   const { TrackReceiver } = require('../dist/Fluxer/Voice/TrackReceiver')
