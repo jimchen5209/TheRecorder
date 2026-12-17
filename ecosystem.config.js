@@ -1,6 +1,6 @@
 module.exports = {
     apps: [{
-        name: 'fx_record_ts_bot',
+        name: 'TheRecorder',
         script: './dist',
         // Options reference: https://pm2.keymetrics.io/docs/usage/application-declaration/
         // args: 'run start',
@@ -24,7 +24,7 @@ module.exports = {
         production: {
             user: 'node',
             ref: 'origin/main',
-            repo: 'https://github.com/jimchen5209/fx-recorder.git',
+            repo: 'https://github.com/jimchen5209/TheRecorder.git',
             path: '/var/www/production',
             'post-deploy': 'pnpm install && pnpm build:prod && pm2 reload ecosystem.config.js --env production'
         }

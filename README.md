@@ -1,17 +1,16 @@
-# fx_record_ts_bot
+# TheRecorder
 
 ## How to use
 
-1. Install [node.js](https://nodejs.org/en/) (Recommend using [nvm](https://github.com/nvm-sh/nvm)), [ffmpeg](https://ffmpeg.org/)
+1. Install [node.js](https://nodejs.org/en/), [ffmpeg](https://ffmpeg.org/)
 2. Clone this repo
-3. Install dependencies with `npm install`
-4. Build with `npm run build:prod`
-5. Run `npm run installMixer` to install Native C++ Mixer (Optional but recommended)
-6. Run `npm run start` the first time to generate `config.json`
-7. Create and grab your discord bot token [here](https://discordapp.com/developers/applications/)
-8. Fill `config.json`
-9. Install `pm2` via `npm install -g pm2` (Optional but recommended)
-10. Start the bot with `npm run start` or `pm2 reload ecosystem.config.js`
+3. Install dependencies with `pnpm install`
+4. Build with `pnpm run build:prod`
+5. Run `pnpm run start` the first time to generate `config.json`
+6. Create and grab your discord bot token [here](https://discord.com/developers/applications) or Fluxer bot token from your Fluxer app.
+7. Fill `config.json`
+8. Install `pm2` via `npm install -g pm2` (Optional but recommended)
+9. Start the bot with `pnpm run start` or `pm2 reload ecosystem.config.js`
 
 > Do not set `DEBUG=node-telegram-bot-api*` or `DEBUG=*` in production: `node-telegram-bot-api` logs request URLs containing the bot token to stderr.
 
