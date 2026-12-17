@@ -1,9 +1,8 @@
 import type { ILogObj, Logger } from 'tslog'
-import AbortStream from '../../../Libs/abort'
-import LicsonMixer from '../../../Libs/LicsonMixer/mixer'
-import { instances } from '../../../Utils/Instances'
-import type { RecordingChannel } from '../../Recording/Types'
+import AbortStream from '../Libs/abort'
+import LicsonMixer from '../Libs/LicsonMixer/mixer'
 import { RecordSaver } from './RecordSaver'
+import type { RecordingChannel } from './Types'
 
 export class Recorder {
   private channelConfig: RecordingChannel
@@ -16,11 +15,12 @@ export class Recorder {
   // Sources each user still has open; the user's file ends with the last one (see endSource)
   private userSources: { [user: string]: Set<string> } = {}
 
-  constructor(channelConfig: RecordingChannel) {
+  // mainLogger: the app's main logger; debug: config.logging.debug
+  constructor(channelConfig: RecordingChannel, mainLogger: Logger<ILogObj>, debug: boolean, notifyAdmins?: (message: string) => unknown) {
     this.channelConfig = channelConfig
-    this.logger = instances.mainLogger.getSubLogger({ name: 'Recorder', prefix: [`[${channelConfig.id}]`] })
+    this.logger = mainLogger.getSubLogger({ name: 'Recorder', prefix: [`[${channelConfig.id}]`] })
 
-    this._saver = new RecordSaver(channelConfig)
+    this._saver = new RecordSaver(channelConfig, mainLogger, debug, notifyAdmins)
   }
   // sourceId tells apart one user's streams (Fluxer: one per connection and track); Discord has one per user
   public storeBuffer(data: Buffer, user: string, sourceId = user) {
@@ -75,17 +75,6 @@ export class Recorder {
     this._saver.addUser(user)
   }
 
-  public cleanUpPerUserMixer() {
-    if (!this.userMixers) return
-    for (const user of Object.keys(this.userMixers)) {
-      if (this.userMixers[user]?.getSources(user).length === 0) {
-        this.logger.info(`Remove unused per user mixer ${user}`)
-        this.userMixers[user].stop()
-        delete this.userMixers[user]
-      }
-    }
-  }
-
   public startStream() {
     this.recvMixer = new LicsonMixer(16, 2, 48000)
     this.userMixers = {}
@@ -100,19 +89,16 @@ export class Recorder {
   public endStream(user: string) {
     delete this.userSources[user]
     for (const source of this.recvMixer?.getSources(user) ?? []) source.stream.end()
-    if (this.userMixers) this.userMixers[user]?.stop()
+    // Dropped, so one who comes back gets a new per-user mixer and file
+    this.userMixers?.[user]?.stop()
+    if (this.userMixers) delete this.userMixers[user]
     this._saver.removeUser(user)
   }
 
   public stop() {
     this.logger.info('Stop recording and saving file')
+    // Every mixer stops before the session ends, so each encoder flushes into the last segment
     this.recvMixer?.stop()
-
-    const restFiles = this._saver.endSession()
-
-    this.recvMixer = undefined
-    this.userSources = {}
-
     if (this.userMixers) {
       for (const key of Object.keys(this.userMixers)) {
         if (!this.userMixers[key]) continue
@@ -121,6 +107,11 @@ export class Recorder {
       }
       this.userMixers = undefined
     }
+
+    const restFiles = this._saver.endSession()
+
+    this.recvMixer = undefined
+    this.userSources = {}
 
     return restFiles
   }

@@ -4,14 +4,14 @@
 import { readFile } from 'node:fs/promises'
 import { Client, Events, type Guild, Routes } from '@fluxerjs/core'
 import type { ILogObj, Logger } from 'tslog'
-import type { FluxerInstanceConfig } from '../../Utils/Config'
-import { instances } from '../../Utils/Instances'
-import { redact } from '../../Utils/Redact'
-import * as Destinations from '../Output/Destinations'
+import { getApp } from '../App/App'
+import * as Destinations from '../Delivery/Delivery'
+import type { FluxerInstanceConfig } from '../Shared/Config'
+import { redact } from '../Shared/Redact'
 import { discoverInstance, isTrustedEndpoint } from './Discovery'
 import { VoicePresenceTracker, type VoiceStateUpdate } from './Presence'
-import { FluxerVoice } from './Voice'
 import { FluxerVoiceManager } from './Voice/Manager'
+import { FluxerVoice } from './VoiceConnection'
 
 // The voice state fields read here, as the gateway sends them
 interface WireVoiceState {
@@ -69,7 +69,7 @@ export class Fluxer {
 
   constructor(instance: FluxerInstanceConfig) {
     this.instance = instance
-    this.logger = instances.mainLogger.getSubLogger({ name: `Fluxer:${instance.id}` })
+    this.logger = getApp().mainLogger.getSubLogger({ name: `Fluxer:${instance.id}` })
   }
 
   // Discovery, then login. The token only goes to the API and gateway under the configured origin.
@@ -113,7 +113,7 @@ export class Fluxer {
           return
         }
         if (failedOnce) {
-          await Destinations.sendAdminMessage(instances.discord?.client, this.logger, `Fluxer 實例 ${this.instance.id} 已連上`)
+          await Destinations.sendAdminMessage(getApp().discord?.client, this.logger, `Fluxer instance ${this.instance.id} connected`)
         }
         return
       } catch (error) {
@@ -124,7 +124,7 @@ export class Fluxer {
         const now = Date.now()
         if (now - lastNotifyAt >= START_NOTIFY_INTERVAL_MS) {
           lastNotifyAt = now
-          await Destinations.sendAdminMessage(instances.discord?.client, this.logger, `Fluxer 實例 ${this.instance.id} 啟動失敗，將重試: ${message}`)
+          await Destinations.sendAdminMessage(getApp().discord?.client, this.logger, `Fluxer instance ${this.instance.id} failed to start, will retry: ${message}`)
         }
         if (this.retryStopped) return
         const waitMs = Math.round(delayMs * (0.8 + Math.random() * 0.4))
