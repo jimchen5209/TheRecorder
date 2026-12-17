@@ -1,8 +1,8 @@
 {
-  "name": "fx-record-ts-bot",
+  "name": "the-recorder",
   "version": "2.0.0",
   "main": "dist/index.js",
-  "repository": "",
+  "repository": "https://github.com/jimchen5209/TheRecorder.git",
   "author": "Jim Chen <jimchen5209@gmail.com>",
   "license": "AGPL-3.0-only",
   "scripts": {

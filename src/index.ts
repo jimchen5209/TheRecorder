@@ -9,7 +9,7 @@ const logger = app.mainLogger
 logger.info('Starting...')
 if (app.config.logging.debug) app.mainLogger.settings.minLevel = 0 // Silly
 
-const status = new Status('fx-recorder')
+const status = new Status('TheRecorder')
 
 // Unsent recordings from an earlier run stay in temp/ and are queued for automatic resend
 const outbox = app.outbox

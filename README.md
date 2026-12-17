@@ -1,4 +1,4 @@
-# fx_record_ts_bot
+# TheRecorder
 
 ## How to use
 
