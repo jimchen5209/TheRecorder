@@ -19,7 +19,7 @@
   "description": "",
   "dependencies": {
     "@fluxerjs/core": "3.3.0",
-    "@livekit/protocol": "1.53.0",
+    "@livekit/protocol": "1.56.0",
     "@projectdysnomia/dysnomia": "0.2.4",
     "async-wait-until": "^2.0.30",
     "dayjs": "^1.11.23",
