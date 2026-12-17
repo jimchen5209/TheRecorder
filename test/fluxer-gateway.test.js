@@ -109,11 +109,14 @@ function managerOf(client, own = () => []) {
 }
 const server = (data) => ({ connection_id: 'conn', channel_id: 'v1', endpoint: 'voice.example', token: 'lk', ...data })
 
-test('join: leaves the bot’s stray connections in the channel, then asks to join with a mutation id', () => {
+// Verifies join leaves stray connections without e2ee_capable, and joins with mutation_id + e2ee_capable: true (no bot field)
+test('join: leaves the bot’s stray connections in the channel, then asks to join with a mutation id and e2ee_capable', () => {
   const client = fakeClient()
   const connection = managerOf(client, () => ['old']).join('1', 'v1')
   assert.deepEqual(client.sent[0], [0, { guild_id: '1', self_mute: false, self_deaf: false, channel_id: null, connection_id: 'old' }])
-  assert.deepEqual(client.sent[1], [0, { guild_id: '1', self_mute: false, self_deaf: false, channel_id: 'v1', mutation_id: connection.mutationId }])
+  assert.equal('e2ee_capable' in client.sent[0][1], false, 'leave payload must not include e2ee_capable')
+  assert.deepEqual(client.sent[1], [0, { guild_id: '1', self_mute: false, self_deaf: false, channel_id: 'v1', mutation_id: connection.mutationId, e2ee_capable: true }])
+  assert.equal('bot' in client.sent[1][1], false, 'join payload must not include bot')
 })
 
 test('join: the shard comes from the guild id', () => {
@@ -123,18 +126,19 @@ test('join: the shard comes from the guild id', () => {
   assert.equal(client.sent[0][0], 1)
 })
 
-test('join: a grant after the ack gives endpoint, token and connection id; the token is never logged', () => {
+test('join: a grant after the ack gives endpoint, token, connection id and media key; neither secret is logged', () => {
   const client = fakeClient()
   const records = []
   const connection = new FluxerVoiceManager(client, fakeLogger(records), () => []).join('1', 'v1')
   const grants = []
   connection.on('grant', (grant) => grants.push(grant))
   client.emit(Events.VoiceStateAck, { mutation_id: connection.mutationId, connection_id: 'conn', status: 'ok' })
-  client.emit(Events.VoiceServerUpdate, server({ e2ee_key: 'k' }))
-  assert.deepEqual(grants, [{ endpoint: 'voice.example', token: 'lk', connectionId: 'conn', encrypted: true }])
+  client.emit(Events.VoiceServerUpdate, server({ e2ee_key: 'media-key' }))
+  assert.deepEqual(grants, [{ endpoint: 'voice.example', token: 'lk', connectionId: 'conn', e2eeKey: 'media-key' }])
   assert.equal(connection.mutationId, undefined)
-  assert.ok(records.some(([level, message]) => level === 'warn' && /encrypts call media/.test(message)))
+  assert.ok(records.some(([level, message]) => level === 'info' && /encrypted media/.test(message)))
   assert.ok(!JSON.stringify(records).includes('"lk"') && !JSON.stringify(records).includes(' lk'))
+  assert.ok(!JSON.stringify(records).includes('media-key'))
 })
 
 test('join: a grant before any ack is matched by channel', () => {

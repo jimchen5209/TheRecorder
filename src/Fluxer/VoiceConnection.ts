@@ -8,6 +8,7 @@ import * as Destinations from '../Delivery/Delivery'
 import { RecordingSession } from '../Recording/RecordingSession'
 import type { FluxerChannel } from '../Shared/Config'
 import type { VoicePresenceTracker } from './Presence'
+import { deriveFrameKey, type FrameKeyRing, PREVIOUS_KEY_GRACE_MS } from './Voice/FrameDecryptor'
 import { LiveKitSession, type RemoteTrackInfo } from './Voice/LiveKitSession'
 import type { FluxerVoiceConnection, FluxerVoiceManager, VoiceGrant } from './Voice/Manager'
 import { TrackReceiver } from './Voice/TrackReceiver'
@@ -35,6 +36,9 @@ export class FluxerVoice extends EventEmitter {
   private endpoint = ''
   // The latest LiveKit access token, from the gateway grant or a LiveKit refresh; a secret: never log it
   private token = ''
+  // The channel's media key from the latest grant, and the derived frame key ring (retains previous key during rotation); secrets: never log them
+  private e2eeKey: string | undefined
+  private keyRing: FrameKeyRing = { current: undefined, previous: undefined, previousUntil: 0 }
   // A new connection or a close makes the work of the earlier one stale
   private generation = 0
   private reconnecting = false
@@ -90,6 +94,10 @@ export class FluxerVoice extends EventEmitter {
     return this._active
   }
 
+  public get frameKey(): Buffer | undefined {
+    return this.keyRing.current
+  }
+
   // Someone entered or left the channel, or the guild's voice states were reloaded
   public update = debounce(() => {
     if (this.stopped) return
@@ -143,6 +151,7 @@ export class FluxerVoice extends EventEmitter {
       this.reconnecting = false
       this.session?.close()
       this.session = undefined
+      this.setE2eeKey(undefined)
       this.stopRecording()
     })
   }
@@ -152,6 +161,7 @@ export class FluxerVoice extends EventEmitter {
     const moved = this.endpoint !== '' && grant.endpoint !== this.endpoint
     this.endpoint = grant.endpoint
     this.token = grant.token
+    this.setE2eeKey(grant.e2eeKey)
     if (!this.session && !this.reconnecting && !this.opening) {
       // The first grant of the connection
       this.opening = true
@@ -171,6 +181,25 @@ export class FluxerVoice extends EventEmitter {
       this.logger.warn('The voice server changed, reconnecting...')
       this.onSessionLost(this.session, false, true)
     }
+  }
+
+  // Encrypted frames use the previous key during the 10 s grace window (including while the new key derives); a newer key wins over a slower older one
+  private setE2eeKey(e2eeKey: string | undefined) {
+    if (e2eeKey === this.e2eeKey) return
+    this.e2eeKey = e2eeKey
+    if (!e2eeKey) {
+      this.keyRing = { current: undefined, previous: undefined, previousUntil: 0 }
+      return
+    }
+    const previous = this.keyRing.current ?? (this.keyRing.previous && Date.now() < this.keyRing.previousUntil ? this.keyRing.previous : undefined)
+    const previousUntil = this.keyRing.current ? Date.now() + PREVIOUS_KEY_GRACE_MS : previous ? this.keyRing.previousUntil : 0
+    this.keyRing = { current: undefined, previous, previousUntil }
+    deriveFrameKey(e2eeKey).then(
+      (frameKey) => {
+        if (this.e2eeKey === e2eeKey) this.keyRing.current = frameKey
+      },
+      (error) => this.logger.error(`Deriving the media key failed: ${error}`)
+    )
   }
 
   private async openSession(generation: number) {
@@ -213,8 +242,18 @@ export class FluxerVoice extends EventEmitter {
     // Checked here: the Recorder only sees the per-connection name below
     if (this.channelConfig.ignoreUsers.includes(info.userId)) return
     this.logger.info(`Receiving ${info.userId} (connection ${info.connectionId}, track ${info.trackSid})`)
+    if (info.encrypted && !this.e2eeKey) {
+      this.logger.warn(`Track ${info.trackSid} of ${info.userId} is encrypted, but no e2ee_key was received in the voice server grant; encrypted frames will be dropped`)
+    }
     // Per-user files are per connection: <userId>-<connectionId>-<start>.mp3, so one person on two devices gets two files
-    new TrackReceiver(track, { ...info, userId: `${info.userId}-${info.connectionId}` }, this.recording.recorder, () => this._active, this.logger)
+    new TrackReceiver(
+      track,
+      { ...info, userId: `${info.userId}-${info.connectionId}` },
+      this.recording.recorder,
+      () => this._active,
+      this.logger,
+      () => this.keyRing
+    )
   }
 
   // immediate: reconnect without waiting first (a new voice server); fatal: removed by the server, so the recording ends

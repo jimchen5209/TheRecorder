@@ -8,6 +8,7 @@ import {
   DataPacket,
   DataPacket_Kind,
   DisconnectReason,
+  Encryption_Type,
   LeaveRequest,
   LeaveRequest_Action,
   type ParticipantInfo,
@@ -96,6 +97,8 @@ export interface RemoteTrackInfo {
   connectionId: string | undefined
   source: string
   muted: boolean
+  // The publisher encrypts its frames with the channel's media key
+  encrypted: boolean
 }
 
 // Fluxer identity is user_<userId>_<connectionId>; the metadata carries user_id and connection_id too
@@ -207,7 +210,14 @@ export class LiveKitSession extends EventEmitter {
         userId,
         connectionId,
         state: ParticipantInfo_State[participant.state],
-        tracks: participant.tracks.map((t) => ({ sid: t.sid, type: TrackType[t.type], source: TrackSource[t.source], muted: t.muted }))
+        tracks: participant.tracks.map((t) => ({
+          sid: t.sid,
+          type: TrackType[t.type],
+          source: TrackSource[t.source],
+          muted: t.muted,
+          mimeType: t.mimeType,
+          encryption: Encryption_Type[t.encryption]
+        }))
       })
       for (const [sid, info] of this.tracks) {
         if (info.participantSid === participant.sid && (gone || !participant.tracks.some((t) => t.sid === sid))) this.endTrack(sid)
@@ -222,7 +232,8 @@ export class LiveKitSession extends EventEmitter {
           userId,
           connectionId,
           source: TrackSource[track.source],
-          muted: track.muted
+          muted: track.muted,
+          encrypted: track.encryption !== Encryption_Type.NONE
         })
         if (track.source === TrackSource.MICROPHONE && !this.subscribed.has(track.sid)) {
           this.subscribed.add(track.sid)

@@ -69,7 +69,7 @@ test('join: microphone tracks of others are subscribed; screen share audio is kn
   assert.deepEqual(subscription.trackSids, ['TR1'])
   assert.equal(subscription.subscribe, true)
   assert.deepEqual([...session.tracks.keys()], ['TR1', 'TR2'])
-  assert.deepEqual(session.tracks.get('TR1'), { trackSid: 'TR1', participantSid: 'PA2', identity: 'user_2_c2', userId: '2', connectionId: 'c2', source: 'MICROPHONE', muted: false })
+  assert.deepEqual(session.tracks.get('TR1'), { trackSid: 'TR1', participantSid: 'PA2', identity: 'user_2_c2', userId: '2', connectionId: 'c2', source: 'MICROPHONE', muted: false, encrypted: false })
 })
 
 test('offer: the SSRC to track map comes from the a=ssrc msid lines', async (t) => {

@@ -19,6 +19,8 @@ interface VoiceStateData {
   connection_id?: string
   // biome-ignore lint/style/useNamingConvention: Fluxer field name
   mutation_id?: string
+  // biome-ignore lint/style/useNamingConvention: Fluxer field name
+  e2ee_capable?: boolean
 }
 
 interface VoiceServerData {
@@ -37,7 +39,8 @@ export interface VoiceGrant {
   endpoint: string
   token: string
   connectionId: string
-  encrypted: boolean
+  // The channel's media key when it encrypts call media; a secret: never log it
+  e2eeKey: string | undefined
 }
 
 export class FluxerVoiceManager {
@@ -89,7 +92,7 @@ export class FluxerVoiceManager {
 
   public sendJoin(guildId: string, channelId: string, mutationId: string) {
     // biome-ignore lint/style/useNamingConvention: Fluxer field names
-    this.sendVoiceState(guildId, { channel_id: channelId, mutation_id: mutationId })
+    this.sendVoiceState(guildId, { channel_id: channelId, mutation_id: mutationId, e2ee_capable: true })
   }
 
   public sendLeave(guildId: string, connectionId: string) {
@@ -179,10 +182,9 @@ export class FluxerVoiceConnection extends EventEmitter {
     }
     clearTimeout(this.joinTimer)
     this.mutationId = undefined
-    const encrypted = Boolean(data.e2ee_key)
-    this.logger.info(`Voice server granted for connection ${this.connectionId}${encrypted ? ' (encrypted media)' : ''}`)
-    if (encrypted) this.logger.warn('The channel encrypts call media, which is not supported: recordings would be noise')
-    this.emit('grant', { endpoint: data.endpoint, token: data.token, connectionId: this.connectionId, encrypted } satisfies VoiceGrant)
+    const e2eeKey = data.e2ee_key || undefined
+    this.logger.info(`Voice server granted for connection ${this.connectionId}${e2eeKey ? ' (encrypted media)' : ''}`)
+    this.emit('grant', { endpoint: data.endpoint, token: data.token, connectionId: this.connectionId, e2eeKey } satisfies VoiceGrant)
   }
 
   // moved: into another channel, so the connection is left on purpose; otherwise it is already gone

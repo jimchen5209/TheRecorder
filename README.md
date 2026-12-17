@@ -49,7 +49,7 @@ Add one entry per Fluxer instance to `fluxer` in `config.json`. Each instance ne
 - `admins` (Fluxer user ids) get warnings and errors of that instance's channels by direct message when `logErrorsToAdmin` is `true`, as Discord admins do for Discord channels. Telegram admins get both.
 - To run Fluxer only, leave `discord.token` empty. Any `discord` destination is then an error.
 - Before recording, read [Recording rules](#recording-rules).
-- Only Fluxer's current voice (LiveKit) is supported. Channels with encrypted media (end-to-end encryption on) record noise, and Fluxer's new voice system will need its own support.
+- Only Fluxer's current voice (LiveKit) is supported, and Fluxer's new voice system will need its own support. Encrypted media (end-to-end encryption) is decrypted with the channel key the instance sends in `VOICE_SERVER_UPDATE` (`e2ee_key`, not in `config.json`); the bot announces `e2ee_capable: true` when joining voice. Encrypted packets arriving before key derivation finishes (~0.1 s) or failing authentication are dropped and logged instead of recorded as noise; on key rotation, the previous key is kept for 10 seconds.
 
 ## Recording rules
 

@@ -6,6 +6,15 @@ const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { stubApp, stubModule, fakeLogger, useTempCwd, channel } = require('./helpers')
 
+// Captured before t.mock.timers mocks setTimeout, so tests can wait for real threadpool PBKDF2 work without busy-spinning
+const realSetTimeout = globalThis.setTimeout
+async function waitForFrameKey(voice, timeoutMs = 5000) {
+  const deadline = process.hrtime.bigint() + BigInt(timeoutMs) * 1_000_000n
+  while (!voice.frameKey && process.hrtime.bigint() < deadline) {
+    await new Promise((resolve) => realSetTimeout(resolve, 5))
+  }
+}
+
 stubApp()
 class FakeSession extends EventEmitter {
   static made = []
@@ -67,7 +76,7 @@ function setup(t, users = () => ['u1']) {
   }
   return { voice, conn, admin, records, calls, joins: () => joins }
 }
-const grant = (conn, endpoint = 'voice.example', token = 't1') => conn.emit('grant', { endpoint, token, connectionId: 'conn', encrypted: false })
+const grant = (conn, endpoint = 'voice.example', token = 't1') => conn.emit('grant', { endpoint, token, connectionId: 'conn', e2eeKey: undefined })
 
 async function recording(t) {
   const s = setup(t)
@@ -85,6 +94,70 @@ test('someone in the channel: joins; the first grant opens the room and starts r
   assert.equal(FakeSession.made[0].token, 't1')
   assert.ok(voice.active)
   assert.deepEqual(calls, ['startStream'])
+})
+
+test('the media key of the latest grant becomes the frame key; an older key derived later does not win; leaving forgets it', async (t) => {
+  const { deriveFrameKey } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  const { voice, conn } = await recording(t)
+  const keyed = (e2eeKey) => conn.emit('grant', { endpoint: 'voice.example', token: 't1', connectionId: 'conn', e2eeKey })
+  keyed('key-a')
+  keyed('key-b')
+  const expected = await deriveFrameKey('key-b')
+  // PBKDF2 runs on the thread pool, outside the mocked timers; another derivation of key-a outlasts the first one
+  await deriveFrameKey('key-a')
+  await waitForFrameKey(voice)
+  assert.deepEqual(voice.frameKey, expected)
+  conn.leave()
+  assert.equal(voice.frameKey, undefined)
+})
+
+// Verifies FluxerVoice keeps the previous key for 10s on key rotation (including during PBKDF2 derivation) and clears both keys on leave
+test('FluxerVoice: rotating e2eeKey retains previous key for 10s (and during derivation) and clears both on leave', async (t) => {
+  const crypto = require('node:crypto')
+  const { deriveFrameKey, decryptFrame, PREVIOUS_KEY_GRACE_MS } = require('../dist/Fluxer/Voice/FrameDecryptor')
+  const { voice, conn } = await recording(t)
+  const keyed = (e2eeKey) => conn.emit('grant', { endpoint: 'voice.example', token: 't1', connectionId: 'conn', e2eeKey })
+
+  const encrypt = (key, pt) => {
+    const iv = crypto.randomBytes(12)
+    const cipher = crypto.createCipheriv('aes-128-gcm', key, iv)
+    cipher.setAAD(pt.subarray(0, 1))
+    const body = Buffer.concat([cipher.update(pt.subarray(1)), cipher.final(), cipher.getAuthTag()])
+    return Buffer.concat([pt.subarray(0, 1), body, iv, Buffer.from([12, 0])])
+  }
+
+  keyed('key-old')
+  const keyOld = await deriveFrameKey('key-old')
+  await waitForFrameKey(voice)
+  assert.deepEqual(voice.frameKey, keyOld)
+
+  const pt = Buffer.from([0xf8, 0xff, 0xfe])
+  const encOld = encrypt(keyOld, pt)
+
+  // Rotate key: immediately before new key finishes deriving, previous key still decrypts
+  keyed('key-new')
+  assert.equal(voice.frameKey, undefined, 'current key cleared while new key derives')
+  assert.deepEqual(decryptFrame(voice.keyRing, encOld), pt, 'old key still decrypts while new key derives')
+
+  const keyNew = await deriveFrameKey('key-new')
+  await waitForFrameKey(voice)
+  assert.deepEqual(voice.frameKey, keyNew)
+
+  const encNew = encrypt(keyNew, pt)
+  assert.deepEqual(decryptFrame(voice.keyRing, encNew), pt, 'new key decrypts')
+  assert.deepEqual(decryptFrame(voice.keyRing, encOld), pt, 'old key decrypts within 10s grace window')
+
+  // Advance past 10s grace window: old key expires
+  t.mock.timers.tick(PREVIOUS_KEY_GRACE_MS + 1)
+  assert.throws(() => decryptFrame(voice.keyRing, encOld), 'old key rejected after 10s')
+  assert.deepEqual(decryptFrame(voice.keyRing, encNew), pt, 'new key still works')
+
+  // Rotate again then leave: both current and previous keys must be cleared
+  keyed('key-third')
+  conn.leave()
+  assert.equal(voice.frameKey, undefined)
+  assert.equal(voice.keyRing.current, undefined)
+  assert.equal(voice.keyRing.previous, undefined)
 })
 
 test('a token refresh grant for the same voice server keeps the room', async (t) => {
@@ -189,6 +262,42 @@ test('tracks: one nobody can be named for is left out and logged, an ignored use
   session.emit('track', track('u1'), { userId: 'u1', connectionId: 'c1', trackSid: 'TR1', source: 'MICROPHONE' })
   assert.deepEqual(subscribed, ['u1'])
   assert.ok(records.some(([level, message]) => level === 'warn' && /could not be matched to a user \(ssrc 1\)/.test(message)))
+})
+
+// Warns once per encrypted track when the voice server grant omitted e2ee_key, without warning for plain tracks or when a key was granted
+test('FluxerVoice: warns once per encrypted track when grant has no e2ee_key', async (t) => {
+  let OpusEncoder
+  try {
+    ;({ OpusEncoder } = require('@discordjs/opus'))
+  } catch {
+    return t.skip('@discordjs/opus not installed')
+  }
+  assert.ok(OpusEncoder)
+  const { conn, records } = await recording(t)
+  const session = FakeSession.made[0]
+  const fakeTrack = () => ({ ssrc: 1, onReceiveRtp: { subscribe: () => undefined } })
+
+  // Plain track without e2ee_key: no missing-key warning
+  session.emit('track', fakeTrack(), { userId: 'u1', connectionId: 'c1', trackSid: 'TR_PLAIN', source: 'MICROPHONE', encrypted: false })
+  assert.equal(
+    records.filter(([level, message]) => level === 'warn' && /e2ee_key/.test(String(message))).length,
+    0,
+    'unencrypted track should not warn about missing e2ee_key'
+  )
+
+  // Encrypted track without e2ee_key: warns once for the track
+  session.emit('track', fakeTrack(), { userId: 'u1', connectionId: 'c1', trackSid: 'TR_ENC', source: 'MICROPHONE', encrypted: true })
+  const missingKeyWarns = records.filter(([level, message]) => level === 'warn' && /TR_ENC.*encrypted.*e2ee_key/.test(String(message)))
+  assert.equal(missingKeyWarns.length, 1, 'encrypted track without grant e2ee_key should emit one warning')
+
+  // Once a grant includes e2ee_key, encrypted tracks do not warn even before PBKDF2 finishes
+  conn.emit('grant', { endpoint: 'voice.example', token: 't1', connectionId: 'conn', e2eeKey: 'channel-secret' })
+  session.emit('track', fakeTrack(), { userId: 'u2', connectionId: 'c2', trackSid: 'TR_KEYED', source: 'MICROPHONE', encrypted: true })
+  assert.equal(
+    records.filter(([level, message]) => level === 'warn' && /TR_KEYED/.test(String(message))).length,
+    0,
+    'encrypted track with grant e2ee_key should not warn'
+  )
 })
 
 test('the channel emptying leaves; an unknown guild (no snapshot yet) changes nothing', async (t) => {
