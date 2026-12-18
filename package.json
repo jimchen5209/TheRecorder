@@ -27,7 +27,7 @@
     "node-telegram-bot-api": "1.2.0",
     "opusscript": "^0.1.1",
     "status-client": "github:jimchen5209/StatusClient_JS#v2.3.0",
-    "tslog": "^4.11.0",
+    "tslog": "^5.0.0",
     "werift": "0.29.3",
     "ws": "^8.21.0"
   },
