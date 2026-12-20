@@ -41,11 +41,16 @@ export class TrackReceiver {
         )
       }
       const ts = packet.header.timestamp
-      if (this.lastTs !== undefined) {
-        const gapMs = ((ts - this.lastTs) >>> 0) / 48
-        if (gapMs > GAP_LOG_MS) logger.debug(`Track ${this.sourceId} of ${info.userId}: RTP gap of ${Math.round(gapMs)} ms`)
+      if (this.lastTs === undefined) {
+        this.lastTs = ts
+      } else {
+        const delta = (ts - this.lastTs) | 0
+        if (delta > 0) {
+          const gapMs = delta / 48
+          if (gapMs > GAP_LOG_MS) logger.debug(`Track ${this.sourceId} of ${info.userId}: RTP gap of ${Math.round(gapMs)} ms`)
+          this.lastTs = ts
+        }
       }
-      this.lastTs = ts
       let pcm: Buffer
       try {
         let payload = packet.payload
