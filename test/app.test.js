@@ -65,6 +65,21 @@ test('watchDiskSpace: tells once while the disk stays low, again after it came b
   assert.equal(notified.length, 2)
 })
 
+test('watchDiskSpace: includes pending and failed outbox stats in the low-disk alert when provided', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const notified = []
+  const timer = watchDiskSpace(
+    fakeLogger(),
+    (message) => notified.push(message),
+    { path: '.', minFreeBytes: Number.POSITIVE_INFINITY, everyMs: 1000 },
+    () => ({ pending: { count: 3, bytes: 2 * 1024 * 1024 }, failed: { count: 1, bytes: 512 * 1024 } })
+  )
+  t.after(() => clearInterval(timer))
+  t.mock.timers.tick(1000)
+  assert.equal(notified.length, 1)
+  assert.match(notified[0], /\(pending: 3 \/ 2\.00 MB, failed: 1 \/ 0\.50 MB\)/)
+})
+
 test('watchDiskSpace: enough space tells nobody; a path it cannot check is logged', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] })
   const notified = []

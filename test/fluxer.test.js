@@ -321,8 +321,7 @@ test('TrackReceiver: the first five packets of a track are logged at debug with 
   assert.ok(!logged.join('\n').includes('deadbeefcafebabe'), 'debug log must not leak payload hex')
 })
 
-// Found in U1 (seen live as "RTP gap of 89478475 ms"): a timestamp a little behind the last one wraps around to ~2^32/48 ms
-test('TrackReceiver: a timestamp slightly behind the last is not logged as a huge gap', { skip: skipOpus, todo: true }, () => {
+test('TrackReceiver: out-of-order timestamp is not logged as a huge gap, and 32-bit rollover advances cleanly', { skip: skipOpus }, () => {
   const { TrackReceiver } = require('../dist/Fluxer/Voice/TrackReceiver')
   const encoder = new OpusEncoder(48000, 2)
   let onRtp
@@ -335,11 +334,38 @@ test('TrackReceiver: a timestamp slightly behind the last is not logged as a hug
     fakeLogger(records),
     () => undefined
   )
-  onRtp({ header: { timestamp: 9600 }, payload: encoder.encode(tone(20)) })
-  onRtp({ header: { timestamp: 8640 }, payload: encoder.encode(tone(20)) })
+  const frame = encoder.encode(tone(20))
+  onRtp({ header: { timestamp: 9600 }, payload: frame })
+  onRtp({ header: { timestamp: 8640 }, payload: frame })
+  // 190 ms ahead of 9600 (below 200 ms threshold); would be 210 ms and log a false gap if lastTs moved backward to 8640
+  onRtp({ header: { timestamp: 9600 + 48 * 190 }, payload: frame })
   assert.deepEqual(
     records.filter(([level, message]) => level === 'debug' && message.includes('gap')),
     []
+  )
+
+  // Legitimate 32-bit unsigned rollover: 0xFFFFFE00 -> 0x00000200 is a forward delta of 1024 samples (~21 ms), not a gap
+  let onRolloverRtp
+  const rolloverRecords = []
+  new TrackReceiver(
+    { ssrc: 2, onReceiveRtp: { subscribe: (fn) => (onRolloverRtp = fn) } },
+    { trackSid: 'T2', connectionId: 'c', userId: 'u', participantSid: 'P', identity: 'x', source: 'MICROPHONE', muted: false },
+    { storeBuffer: () => undefined },
+    () => true,
+    fakeLogger(rolloverRecords),
+    () => undefined
+  )
+  onRolloverRtp({ header: { timestamp: 0xfffffe00 }, payload: frame })
+  onRolloverRtp({ header: { timestamp: 0x00000200 }, payload: frame })
+  assert.deepEqual(
+    rolloverRecords.filter(([level, message]) => level === 'debug' && message.includes('gap')),
+    []
+  )
+  // Advancing past 0x00000200 by 300 ms logs the expected 300 ms gap (proving lastTs advanced across rollover)
+  onRolloverRtp({ header: { timestamp: 0x00000200 + 48 * 300 }, payload: frame })
+  assert.deepEqual(
+    rolloverRecords.filter(([level, message]) => level === 'debug' && message.includes('gap')),
+    [['debug', 'Track c:T2 of u: RTP gap of 300 ms']]
   )
 })
 

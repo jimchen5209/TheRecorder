@@ -215,14 +215,15 @@ test('MessageQueue: reaching maxSize sends at once', (t) => {
   assert.deepEqual(batches, [['a', 'b', 'c']])
 })
 
-// Found in U1: scheduleProcess is a field made before the constructor sets debounceTime, so the wait is always 1000 ms
-test('MessageQueue: the debounce time given is used', { todo: true }, (t) => {
+test('MessageQueue: the debounce time given is used', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const queue = new MessageQueue(200)
   const batches = []
   queue.on('process', (messages) => batches.push(messages))
   queue.addMessage('a')
-  t.mock.timers.tick(200)
+  t.mock.timers.tick(199)
+  assert.deepEqual(batches, [])
+  t.mock.timers.tick(1)
   assert.deepEqual(batches, [['a']])
 })
 

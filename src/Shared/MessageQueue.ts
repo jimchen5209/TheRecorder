@@ -26,13 +26,17 @@ export declare interface MessageQueue {
 // biome-ignore lint/suspicious/noUnsafeDeclarationMerging: initialized in EventEmitter
 export class MessageQueue extends EventEmitter {
   private queue: Array<{ message: string; timestamp: number }> = []
-  private readonly debounceTime: number = 1000
-  private readonly maxSize: number = 100
+  private readonly debounceTime: number
+  private readonly maxSize: number
+  private readonly scheduleProcess: ReturnType<typeof debounce>
 
   constructor(debounceTime: number = 1000, maxSize: number = 100) {
     super()
     this.debounceTime = debounceTime
     this.maxSize = maxSize
+    this.scheduleProcess = debounce(() => {
+      this.processQueue()
+    }, this.debounceTime)
   }
 
   /**
@@ -52,10 +56,6 @@ export class MessageQueue extends EventEmitter {
       this.scheduleProcess()
     }
   }
-
-  private scheduleProcess = debounce(() => {
-    this.processQueue()
-  }, this.debounceTime)
 
   private processQueue(): void {
     if (this.queue.length === 0) return

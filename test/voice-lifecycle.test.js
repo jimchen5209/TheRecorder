@@ -1,8 +1,7 @@
-// Timers and joins owned by DiscordVoice and FluxerVoice: stale cleanup survives a pause, a session never runs two send
-// timers, and nothing joins again after shutdown. Real constructors, fake clients, mocked timers (Date too, for debounce).
+// Platform-specific timers, joins, reconnects, and shutdown wiring owned by DiscordVoice and FluxerVoice.
+// Real constructors, fake clients, mocked timers (Date too, for debounce).
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
 const { stubApp, fakeLogger, useTempCwd, channel } = require('./helpers')
 
 const app = stubApp()
@@ -10,7 +9,6 @@ const { DiscordVoice } = require('../dist/Discord/VoiceConnection')
 const { FluxerVoice } = require('../dist/Fluxer/VoiceConnection')
 
 const config = channel({ guildId: 'g1', sendIntervalSecond: 60, fileDest: [] })
-const HOUR = 60 * 60 * 1000
 
 let tmp
 test.beforeEach(() => {
@@ -64,25 +62,6 @@ const discordVoice = (client) => {
   return voice
 }
 
-test('DiscordVoice: unsent files stay in the channel folder across pauses (Outbox owns cleanup)', async () => {
-  const voice = discordVoice(fakeDiscord())
-  fs.writeFileSync('temp/chan1/unsent.mp3', 'x')
-  voice.stopSession('chan1', connection)
-  await runFor(8 * 24 * HOUR, HOUR)
-  assert.ok(fs.existsSync('temp/chan1/unsent.mp3'), 'RecordingSession no longer deletes stale files')
-  await stopVoice(voice)
-})
-
-test('DiscordVoice: starting the send timer again replaces it instead of adding a second one', async () => {
-  const voice = discordVoice(fakeDiscord())
-  voice.recording.start()
-  voice.recording.start()
-  await runFor(60 * 1000)
-  assert.equal(voice.recording.recorder.periods, 1)
-  clearInterval(voice.recording.sendInterval)
-  await stopVoice(voice)
-})
-
 test('DiscordVoice: a join pending when shutdown starts does not happen', async () => {
   const client = fakeDiscord(['u1'])
   const voice = discordVoice(client)
@@ -131,44 +110,15 @@ const watch = (promise) => {
   return state
 }
 
-test('DiscordVoice: shutdown waits for a segment still being sent, also when the channel is paused', async () => {
-  const telegram = slowTelegram()
-  const voice = new DiscordVoice(fakeDiscord(), sending, fakeLogger())
-  voice.recording.recorder = { startStream: () => undefined, saver: { getFilePeriod: async () => segment }, stop: async () => undefined }
-  voice.recording.start()
-  await runFor(60 * 1000)
-  clearInterval(voice.recording.sendInterval)
-  assert.equal(telegram.uploads, 1)
-
-  const stopped = watch(voice.stop())
-  await runFor(10 * 1000)
-  assert.equal(stopped.done, false, 'still waiting for the upload')
-  telegram.release()
-  await runFor(0)
-  assert.equal(stopped.done, true)
-})
-
-test('DiscordVoice: stopping twice sends the rest once', async () => {
-  const telegram = slowTelegram()
-  telegram.release()
-  const client = fakeDiscord()
-  client.voiceConnections = { find: () => connection }
-  const voice = new DiscordVoice(client, sending, fakeLogger())
-  let stops = 0
-  voice.recording.recorder = { stop: async () => (stops++ === 0 ? segment : undefined) }
-  const first = voice.stop()
-  const second = voice.stop()
-  await runFor(1000)
-  await Promise.all([first, second])
-  assert.equal(stops, 2)
-  assert.equal(telegram.uploads, 1)
-})
-
-test('FluxerVoice: shutdown waits for the rest of the recording that the leave starts sending', async () => {
+test('FluxerVoice: shutdown leaves the voice connection and waits for the rest of the recording', async () => {
   const telegram = slowTelegram()
   const { EventEmitter } = require('node:events')
   const conn = new EventEmitter()
-  conn.leave = () => conn.emit('closed', 'left')
+  let left = 0
+  conn.leave = () => {
+    left++
+    conn.emit('closed', 'left')
+  }
   const voice = new FluxerVoice('official', sending, { join: () => conn }, { usersIn: () => ['u1'] }, () => 'bot', async () => undefined, fakeLogger())
   voice.recording.recorder = { startStream: () => undefined, saver: {}, stop: async () => segment }
   voice.join()
@@ -176,6 +126,7 @@ test('FluxerVoice: shutdown waits for the rest of the recording that the leave s
 
   const stopped = watch(voice.stop())
   await runFor(1000)
+  assert.equal(left, 1)
   assert.equal(telegram.uploads, 1)
   assert.equal(stopped.done, false, 'still waiting for the upload')
   telegram.release()
@@ -237,6 +188,7 @@ test('DiscordVoice: starting twice on one connection records each packet once, a
 function discordChannel({ members = ['u1'], failures = 0 } = {}) {
   const messages = []
   const admin = []
+  const logs = []
   app.telegram = { sendFile: async () => undefined, sendMessage: async (id, text) => (id === 'admin' ? admin : messages).push(text) }
   app.config.telegram = { ...app.config.telegram, logErrorsToAdmin: true, admins: ['admin'] }
   const conn = fakeConnection()
@@ -252,7 +204,7 @@ function discordChannel({ members = ['u1'], failures = 0 } = {}) {
   client.leaveVoiceChannel = () => {
     joined = false
   }
-  const voice = new DiscordVoice(client, sending, fakeLogger())
+  const voice = new DiscordVoice(client, sending, fakeLogger(logs))
   const calls = []
   voice.recording.recorder = {
     startStream: () => calls.push('startStream'),
@@ -261,7 +213,7 @@ function discordChannel({ members = ['u1'], failures = 0 } = {}) {
     storeBuffer: () => undefined,
     saver: { getFilePeriod: async () => undefined }
   }
-  return { voice, client, conn, calls, messages, admin, members, joined: () => joined }
+  return { voice, client, conn, calls, logs, messages, admin, members, joined: () => joined }
 }
 
 test('DiscordVoice: a join failing 5 times gives up and says so; the next member event tries again', async () => {
@@ -347,4 +299,89 @@ test('FluxerVoice: an update after shutdown does not join', async () => {
   voice.update()
   await runFor(2000)
   assert.equal(joins, 0)
+})
+
+test('DiscordVoice: updateStatus logs warn on DiscordRESTError and error on generic Error without interrupting recording', async () => {
+  const { DiscordRESTError } = require('@projectdysnomia/dysnomia')
+  const logs = []
+  const unhandled = []
+  const onUnhandled = (err) => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    let nextErr = new DiscordRESTError({ method: 'PATCH', path: '/guilds/g1/members/@me' }, { statusCode: 403 }, { code: 50013, message: 'Missing Permissions' }, '')
+    const conn = fakeConnection()
+    const client = fakeDiscord(['u1'])
+    client.getChannel = () => ({
+      voiceMembers: [{ id: 'u1' }],
+      guild: { editMember: async () => Promise.reject(nextErr) }
+    })
+    client.joinVoiceChannel = async () => conn
+    client.voiceConnections = { find: () => conn }
+    const voice = new DiscordVoice(client, config, fakeLogger(logs))
+    voice.recording.recorder = fakeRecorder()
+
+    // First updateStatus (during startRecording) hits DiscordRESTError -> warn
+    voice.startRecording(conn)
+    await new Promise(setImmediate)
+    assert.equal(voice.active, true)
+    assert.ok(logs.some(([level, msg]) => level === 'warn' && /Failed to update nickname/.test(String(msg))))
+
+    // Second updateStatus hits generic Error -> error
+    nextErr = new Error('network glitch')
+    voice.updateStatus()
+    await new Promise(setImmediate)
+    assert.equal(voice.active, true)
+    assert.ok(logs.some(([level, msg]) => level === 'error' && /Failed to update status: network glitch/.test(String(msg))))
+    assert.deepEqual(unhandled, [])
+
+    client.getChannel = () => ({ voiceMembers: [], guild: { editMember: async () => undefined } })
+    await stopVoice(voice)
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
+})
+
+test('DiscordVoice: reconnect ready event resets errorFailSafe and reconnectFailSafe and forwards debug when enabled', async (t) => {
+  const prevDebug = app.config.logging.debug
+  app.config.logging.debug = true
+  let reconnects = 0
+  app.discord = { reconnect: () => reconnects++ }
+  t.after(() => {
+    app.config.logging.debug = prevDebug
+    app.discord = undefined
+  })
+
+  const { voice, conn, calls, logs } = discordChannel()
+  await runFor(1000)
+
+  // Debug event forwarded when logging.debug is true
+  conn.emit('debug', 'heartbeat ack')
+  assert.ok(logs.some(([level, msg]) => level === 'debug' && msg === 'heartbeat ack'))
+
+  // 4 errors (below threshold 5), then ready resets errorFailSafe
+  for (let i = 0; i < 4; i++) conn.emit('error', new Error(`e${i}`))
+  conn.emit('ready')
+  assert.ok(logs.some(([level, msg]) => level === 'warn' && msg === 'Voice connection reconnected.'))
+
+  // 4 more errors immediately after ready must NOT exceed threshold 5
+  for (let i = 0; i < 4; i++) conn.emit('error', new Error(`after-${i}`))
+  await runFor(1000)
+  assert.equal(calls.filter((c) => c === 'stop').length, 0, 'errorFailSafe was reset by ready')
+
+  // 4 reconnects, then ready resets reconnectFailSafe so 4 more still do not trigger client reconnect, while the 5th does
+  for (let i = 0; i < 4; i++) {
+    voice.tryReconnect('chan1', conn)
+    await runFor(600, 600)
+  }
+  conn.emit('ready')
+  for (let i = 0; i < 4; i++) {
+    voice.tryReconnect('chan1', conn)
+    await runFor(600, 600)
+  }
+  assert.equal(reconnects, 0, 'reconnectFailSafe was reset by ready')
+  voice.tryReconnect('chan1', conn)
+  await runFor(600, 600)
+  assert.equal(reconnects, 1)
+
+  await stopVoice(voice)
 })

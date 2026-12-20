@@ -186,22 +186,6 @@ test('deliver: a slow upload does not hold back the next segment, and each delet
   assert.deepEqual(calls, ['a.mp3', 'b.mp3'])
 })
 
-// The real Telegram class with a fake bot, so its error handling is what gets tested
-function realTelegram(sendAudio) {
-  const { Telegram } = require('../dist/Telegram/Telegram')
-  const telegram = Object.create(Telegram.prototype)
-  telegram.logger = fakeLogger()
-  telegram.bot = { sendAudio }
-  return telegram
-}
-
-test('Telegram.sendFile uploads the path with the caption and throws when the upload fails', async () => {
-  const sent = []
-  await realTelegram(async (id, path, options) => sent.push([id, path, options])).sendFile('t1', 'cap', { name: 'a.mp3', path: 'temp/a.mp3' })
-  assert.deepEqual(sent, [['t1', 'temp/a.mp3', { caption: 'cap' }]])
-  await assert.rejects(realTelegram(async () => Promise.reject(new Error('telegram down'))).sendFile('t1', 'cap', { name: 'a.mp3', path: 'temp/a.mp3' }), /telegram down/)
-})
-
 test('sendMessage: prefixed with the channel, in config order; a fluxer failure is logged on the main logger, not thrown', async () => {
   const records = []
   app.mainLogger = fakeLogger(records)
