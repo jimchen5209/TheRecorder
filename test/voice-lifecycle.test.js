@@ -188,6 +188,7 @@ test('DiscordVoice: starting twice on one connection records each packet once, a
 function discordChannel({ members = ['u1'], failures = 0 } = {}) {
   const messages = []
   const admin = []
+  const logs = []
   app.telegram = { sendFile: async () => undefined, sendMessage: async (id, text) => (id === 'admin' ? admin : messages).push(text) }
   app.config.telegram = { ...app.config.telegram, logErrorsToAdmin: true, admins: ['admin'] }
   const conn = fakeConnection()
@@ -203,7 +204,7 @@ function discordChannel({ members = ['u1'], failures = 0 } = {}) {
   client.leaveVoiceChannel = () => {
     joined = false
   }
-  const voice = new DiscordVoice(client, sending, fakeLogger())
+  const voice = new DiscordVoice(client, sending, fakeLogger(logs))
   const calls = []
   voice.recording.recorder = {
     startStream: () => calls.push('startStream'),
@@ -212,7 +213,7 @@ function discordChannel({ members = ['u1'], failures = 0 } = {}) {
     storeBuffer: () => undefined,
     saver: { getFilePeriod: async () => undefined }
   }
-  return { voice, client, conn, calls, messages, admin, members, joined: () => joined }
+  return { voice, client, conn, calls, logs, messages, admin, members, joined: () => joined }
 }
 
 test('DiscordVoice: a join failing 5 times gives up and says so; the next member event tries again', async () => {
@@ -341,41 +342,23 @@ test('DiscordVoice: updateStatus logs warn on DiscordRESTError and error on gene
 })
 
 test('DiscordVoice: reconnect ready event resets errorFailSafe and reconnectFailSafe and forwards debug when enabled', async (t) => {
-  const logs = []
   const prevDebug = app.config.logging.debug
   app.config.logging.debug = true
+  let reconnects = 0
+  app.discord = { reconnect: () => reconnects++ }
   t.after(() => {
     app.config.logging.debug = prevDebug
+    app.discord = undefined
   })
 
-  const conn = fakeConnection()
-  const client = fakeDiscord(['u1'])
-  let joined = false
-  client.joinVoiceChannel = async () => {
-    client.joins++
-    joined = true
-    return conn
-  }
-  client.voiceConnections = { find: () => (joined ? conn : undefined) }
-  client.leaveVoiceChannel = () => {
-    joined = false
-  }
-  const voice = new DiscordVoice(client, sending, fakeLogger(logs))
-  const calls = []
-  voice.recording.recorder = {
-    startStream: () => calls.push('startStream'),
-    stop: async () => (calls.push('stop'), undefined),
-    endStream: () => undefined,
-    storeBuffer: () => undefined,
-    saver: { getFilePeriod: async () => undefined }
-  }
+  const { voice, conn, calls, logs } = discordChannel()
   await runFor(1000)
 
   // Debug event forwarded when logging.debug is true
   conn.emit('debug', 'heartbeat ack')
   assert.ok(logs.some(([level, msg]) => level === 'debug' && msg === 'heartbeat ack'))
 
-  // 4 errors (below threshold 5), then ready resets both fail-safes
+  // 4 errors (below threshold 5), then ready resets errorFailSafe
   for (let i = 0; i < 4; i++) conn.emit('error', new Error(`e${i}`))
   conn.emit('ready')
   assert.ok(logs.some(([level, msg]) => level === 'warn' && msg === 'Voice connection reconnected.'))
@@ -384,6 +367,21 @@ test('DiscordVoice: reconnect ready event resets errorFailSafe and reconnectFail
   for (let i = 0; i < 4; i++) conn.emit('error', new Error(`after-${i}`))
   await runFor(1000)
   assert.equal(calls.filter((c) => c === 'stop').length, 0, 'errorFailSafe was reset by ready')
+
+  // 4 reconnects, then ready resets reconnectFailSafe so 4 more still do not trigger client reconnect, while the 5th does
+  for (let i = 0; i < 4; i++) {
+    voice.tryReconnect('chan1', conn)
+    await runFor(600, 600)
+  }
+  conn.emit('ready')
+  for (let i = 0; i < 4; i++) {
+    voice.tryReconnect('chan1', conn)
+    await runFor(600, 600)
+  }
+  assert.equal(reconnects, 0, 'reconnectFailSafe was reset by ready')
+  voice.tryReconnect('chan1', conn)
+  await runFor(600, 600)
+  assert.equal(reconnects, 1)
 
   await stopVoice(voice)
 })

@@ -337,7 +337,8 @@ test('TrackReceiver: out-of-order timestamp is not logged as a huge gap, and 32-
   const frame = encoder.encode(tone(20))
   onRtp({ header: { timestamp: 9600 }, payload: frame })
   onRtp({ header: { timestamp: 8640 }, payload: frame })
-  onRtp({ header: { timestamp: 10560 }, payload: frame })
+  // 190 ms ahead of 9600 (below 200 ms threshold); would be 210 ms and log a false gap if lastTs moved backward to 8640
+  onRtp({ header: { timestamp: 9600 + 48 * 190 }, payload: frame })
   assert.deepEqual(
     records.filter(([level, message]) => level === 'debug' && message.includes('gap')),
     []

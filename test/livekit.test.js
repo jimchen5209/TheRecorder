@@ -201,20 +201,31 @@ test('signaling: offer attaches transceiver track by SSRC, and answer, trickle, 
   assert.equal(tracks[0].info?.trackSid, 'TR1')
   assert.equal(events.find(([type]) => type === 'track')[1].matched, 'TR1')
 
-  // Answer the publisher offer that openPublisher sent
+  // Answer the publisher offer that openPublisher sent and wait for setRemoteDescription to settle
   await until(() => server.requests.some((m) => m.case === 'offer'))
   const pubOffer = server.requests.find((m) => m.case === 'offer').value
   await remotePub.setRemoteDescription({ type: 'offer', sdp: pubOffer.sdp })
   const pubAnswer = await remotePub.createAnswer()
   await remotePub.setLocalDescription(pubAnswer)
   socket.send(response('answer', new lk.SessionDescription({ type: 'answer', sdp: pubAnswer.sdp, id: 1 })))
+  await until(() => Boolean(session.pub?.remoteDescription))
+
+  // Track completion of async addIceCandidate calls so assertions never race ahead of trickle handling
+  let iceAdded = 0
+  for (const peer of [session.sub, session.pub]) {
+    const orig = peer.addIceCandidate.bind(peer)
+    peer.addIceCandidate = async (...args) => {
+      await orig(...args)
+      iceAdded++
+    }
+  }
 
   // Incoming trickle (both subscriber and publisher targets) and mute frames
   const candidateInit = JSON.stringify({ candidate: 'candidate:1 1 UDP 2122260223 127.0.0.1 50000 typ host', sdpMid: '0', sdpMLineIndex: 0 })
   socket.send(response('trickle', new lk.TrickleRequest({ target: lk.SignalTarget.SUBSCRIBER, candidateInit })))
   socket.send(response('trickle', new lk.TrickleRequest({ target: lk.SignalTarget.PUBLISHER, candidateInit })))
   socket.send(response('mute', new lk.MuteTrackRequest({ sid: 'TR1', muted: true })))
-  await until(() => events.some(([type]) => type === 'mute'))
+  await until(() => iceAdded === 2 && events.some(([type]) => type === 'mute'))
   assert.deepEqual(events.find(([type]) => type === 'mute')[1], { sid: 'TR1', muted: true })
   assert.ok(!events.some(([type]) => type === 'signal-error'), 'valid signaling frames must not emit signal-error')
 })

@@ -442,9 +442,13 @@ test('Outbox: temp/failed deletes after 7 days (keeps under 7 days); legacy temp
     JSON.stringify({ version: 1, channelId: 'c1', storageKey: 'c1', platform: 'discord', start: 's', end: 'e', tags: [], audioFileName: 'recent.mp3', perUserFiles: [], state: 'failed', sent: [], attempts: 3, createdAt: now - 4 * DAY, failedAt: now - 3 * DAY, recovered: false })
   )
 
+  fs.mkdirSync('temp/failed/solo', { recursive: true })
+  fs.writeFileSync('temp/failed/solo/orphan-broken.mp3', 'x')
+  const eightDaysAgo = new Date(now - 8 * DAY)
+  fs.utimesSync('temp/failed/solo/orphan-broken.mp3', eightDaysAgo, eightDaysAgo)
+
   fs.mkdirSync('temp/kept/old-run/c1', { recursive: true })
   fs.writeFileSync('temp/kept/old-run/c1/a.mp3', 'x')
-  const eightDaysAgo = new Date(now - 8 * DAY)
   fs.utimesSync('temp/kept/old-run', eightDaysAgo, eightDaysAgo)
 
   fs.mkdirSync('temp/kept/recent-run/c1', { recursive: true })
@@ -460,6 +464,7 @@ test('Outbox: temp/failed deletes after 7 days (keeps under 7 days); legacy temp
   assert.ok(!fs.existsSync('temp/failed/c1/old.mp3'), 'failed > 7d deleted')
   assert.ok(!fs.existsSync('temp/failed/c1/old.mp3.job.json'), 'failed job > 7d deleted')
   assert.ok(fs.existsSync('temp/failed/c1/recent.mp3'), 'failed < 7d kept')
+  assert.ok(!fs.existsSync('temp/failed/solo'), 'expired standalone failed file and empty dir removed')
   assert.ok(!fs.existsSync('temp/kept/old-run'), 'kept > 7d deleted')
   assert.ok(fs.existsSync('temp/kept/recent-run'), 'kept < 7d kept')
   assert.equal(uploads.length, 0, 'legacy temp/kept must never be resent')
@@ -600,6 +605,8 @@ test('Outbox: classifyError handles real DiscordRESTError (res.statusCode) and T
   assert.equal(classifyError(tg429).isPermanent4xx, false, 'TelegramError 429 must be transient')
   assert.equal(classifyError(tg429).retryAfterMs, 45_000, 'TelegramError 429 must read retry_after')
   assert.equal(classifyError(tg502).isPermanent4xx, false, 'TelegramError 502 must be transient')
+  assert.equal(classifyError({ code: 40005, message: 'too large' }).isPermanent4xx, true, 'Discord 40005 must be permanent 4xx')
+  assert.equal(classifyError('plain string error').message, 'plain string error')
 })
 
 // Verifies disk-full (ENOSPC) write errors during polling do not cause unhandledRejection or halt future polls
@@ -747,8 +754,34 @@ test('Outbox: missing required audio files and failed-dir filename collisions ar
   assert.ok(adminMessages.some(([, text]) => text.includes('Missing audio file')))
 })
 
-// Verifies Fluxer channel resolution + admin notification, resend-success notice after failure, transient reset of 4xx streak, job spacing, and standalone failed cleanup
-test('Outbox: Fluxer resend notification, transient 4xx reset, job spacing, re-entrancy guard, and standalone failed cleanup', async (t) => {
+// Verifies non-startup orphan scans ignore files newer than ORPHAN_SETTLE_MS and filenames that do not match the timestamp pattern
+test('Outbox: non-startup scan ignores fresh orphans (< 60s) and non-timestamp filenames', async (t) => {
+  const startNow = Date.parse('2026-12-10T12:00:00.000Z')
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
+  const { logger, uploads } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+
+  fs.mkdirSync('temp/c1', { recursive: true })
+  const freshPath = 'temp/c1/2026-12-10 19-59-00.mp3'
+  const badNamePath = 'temp/c1/not-a-timestamp.mp3'
+  fs.writeFileSync(freshPath, 'fresh')
+  fs.writeFileSync(badNamePath, 'ignored')
+  // Pin mtimes relative to mocked startNow so the test is independent of host wall clock
+  const freshTime = new Date(startNow - 10 * 1000)
+  const settledTime = new Date(startNow - 2 * MIN)
+  fs.utimesSync(freshPath, freshTime, freshTime)
+  fs.utimesSync(badNamePath, settledTime, settledTime)
+
+  await outbox.runOnce()
+  assert.equal(uploads.length, 0)
+  assert.ok(fs.existsSync(freshPath), 'fresh orphan must stay untouched')
+  assert.ok(fs.existsSync(badNamePath), 'non-timestamp mp3 must stay untouched')
+})
+
+// Verifies Fluxer channel resolution + resend-success admin notice, transient 500 resetting 4xx streak, job spacing, and re-entrancy guard
+test('Outbox: Fluxer resend notification, transient 4xx reset, job spacing, and re-entrancy guard', async (t) => {
   const startNow = Date.parse('2026-12-10T12:00:00.000Z')
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: startNow })
   const fluxerChan = makeChannel('fc1', [{ type: 'telegram', id: 't1', sendAll: true, sendPerUser: false }])
@@ -761,24 +794,9 @@ test('Outbox: Fluxer resend notification, transient 4xx reset, job spacing, re-e
   const fluxerNotices = []
   app.fluxer = [{ instance: { id: 'main' }, sendAdminMessage: async (msg) => fluxerNotices.push(msg) }]
 
-  const { Outbox, classifyError } = require('../dist/Delivery/Outbox')
+  const { Outbox } = require('../dist/Delivery/Outbox')
   const outbox = new Outbox({ tempDir: 'temp', logger })
   t.after(() => outbox.stop())
-
-  // classifyError covers 40005 and non-Error inputs
-  assert.equal(classifyError({ code: 40005, message: 'too large' }).isPermanent4xx, true)
-  assert.equal(classifyError('plain string error').message, 'plain string error')
-
-  // Fresh orphan (< 60s) and non-matching mp3 name are ignored during non-startup scan
-  fs.mkdirSync('temp/fluxer-main-fc1', { recursive: true })
-  fs.writeFileSync('temp/fluxer-main-fc1/2026-12-10 19-59-00.mp3', 'fresh')
-  fs.writeFileSync('temp/fluxer-main-fc1/not-a-timestamp.mp3', 'ignored')
-
-  // Standalone expired file in temp/failed/solo gets removed along with its empty dir
-  fs.mkdirSync('temp/failed/solo', { recursive: true })
-  fs.writeFileSync('temp/failed/solo/orphan-broken.mp3', 'x')
-  const expiredDate = new Date(startNow - 8 * DAY)
-  fs.utimesSync('temp/failed/solo/orphan-broken.mp3', expiredDate, expiredDate)
 
   // Two Fluxer jobs: 1st hits 400 then transient 500 (resetting 4xx streak) then succeeds with resend notice
   const seg1 = makeSegment('fluxer-main-fc1', '2026-12-10 20-00-00', [])
@@ -801,7 +819,6 @@ test('Outbox: Fluxer resend notification, transient 4xx reset, job spacing, re-e
   t.mock.timers.tick(1000) // JOB_SPACING_MS between seg1 and seg2
   const nextDelay = await firstRun
   assert.ok(nextDelay >= 30_000)
-  assert.ok(!fs.existsSync('temp/failed/solo'), 'expired standalone failed file and empty dir removed')
   assert.equal(uploads.length, 1, 'seg2 succeeded while seg1 failed')
 
   // Second attempt on seg1 throws 500 -> resets permanentFailCounts[dest] to 0
