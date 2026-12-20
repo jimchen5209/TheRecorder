@@ -1,8 +1,7 @@
-// Timers and joins owned by DiscordVoice and FluxerVoice: stale cleanup survives a pause, a session never runs two send
-// timers, and nothing joins again after shutdown. Real constructors, fake clients, mocked timers (Date too, for debounce).
+// Platform-specific timers, joins, reconnects, and shutdown wiring owned by DiscordVoice and FluxerVoice.
+// Real constructors, fake clients, mocked timers (Date too, for debounce).
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
 const { stubApp, fakeLogger, useTempCwd, channel } = require('./helpers')
 
 const app = stubApp()
@@ -10,7 +9,6 @@ const { DiscordVoice } = require('../dist/Discord/VoiceConnection')
 const { FluxerVoice } = require('../dist/Fluxer/VoiceConnection')
 
 const config = channel({ guildId: 'g1', sendIntervalSecond: 60, fileDest: [] })
-const HOUR = 60 * 60 * 1000
 
 let tmp
 test.beforeEach(() => {
@@ -64,25 +62,6 @@ const discordVoice = (client) => {
   return voice
 }
 
-test('DiscordVoice: unsent files stay in the channel folder across pauses (Outbox owns cleanup)', async () => {
-  const voice = discordVoice(fakeDiscord())
-  fs.writeFileSync('temp/chan1/unsent.mp3', 'x')
-  voice.stopSession('chan1', connection)
-  await runFor(8 * 24 * HOUR, HOUR)
-  assert.ok(fs.existsSync('temp/chan1/unsent.mp3'), 'RecordingSession no longer deletes stale files')
-  await stopVoice(voice)
-})
-
-test('DiscordVoice: starting the send timer again replaces it instead of adding a second one', async () => {
-  const voice = discordVoice(fakeDiscord())
-  voice.recording.start()
-  voice.recording.start()
-  await runFor(60 * 1000)
-  assert.equal(voice.recording.recorder.periods, 1)
-  clearInterval(voice.recording.sendInterval)
-  await stopVoice(voice)
-})
-
 test('DiscordVoice: a join pending when shutdown starts does not happen', async () => {
   const client = fakeDiscord(['u1'])
   const voice = discordVoice(client)
@@ -131,44 +110,15 @@ const watch = (promise) => {
   return state
 }
 
-test('DiscordVoice: shutdown waits for a segment still being sent, also when the channel is paused', async () => {
-  const telegram = slowTelegram()
-  const voice = new DiscordVoice(fakeDiscord(), sending, fakeLogger())
-  voice.recording.recorder = { startStream: () => undefined, saver: { getFilePeriod: async () => segment }, stop: async () => undefined }
-  voice.recording.start()
-  await runFor(60 * 1000)
-  clearInterval(voice.recording.sendInterval)
-  assert.equal(telegram.uploads, 1)
-
-  const stopped = watch(voice.stop())
-  await runFor(10 * 1000)
-  assert.equal(stopped.done, false, 'still waiting for the upload')
-  telegram.release()
-  await runFor(0)
-  assert.equal(stopped.done, true)
-})
-
-test('DiscordVoice: stopping twice sends the rest once', async () => {
-  const telegram = slowTelegram()
-  telegram.release()
-  const client = fakeDiscord()
-  client.voiceConnections = { find: () => connection }
-  const voice = new DiscordVoice(client, sending, fakeLogger())
-  let stops = 0
-  voice.recording.recorder = { stop: async () => (stops++ === 0 ? segment : undefined) }
-  const first = voice.stop()
-  const second = voice.stop()
-  await runFor(1000)
-  await Promise.all([first, second])
-  assert.equal(stops, 2)
-  assert.equal(telegram.uploads, 1)
-})
-
-test('FluxerVoice: shutdown waits for the rest of the recording that the leave starts sending', async () => {
+test('FluxerVoice: shutdown leaves the voice connection and waits for the rest of the recording', async () => {
   const telegram = slowTelegram()
   const { EventEmitter } = require('node:events')
   const conn = new EventEmitter()
-  conn.leave = () => conn.emit('closed', 'left')
+  let left = 0
+  conn.leave = () => {
+    left++
+    conn.emit('closed', 'left')
+  }
   const voice = new FluxerVoice('official', sending, { join: () => conn }, { usersIn: () => ['u1'] }, () => 'bot', async () => undefined, fakeLogger())
   voice.recording.recorder = { startStream: () => undefined, saver: {}, stop: async () => segment }
   voice.join()
@@ -176,6 +126,7 @@ test('FluxerVoice: shutdown waits for the rest of the recording that the leave s
 
   const stopped = watch(voice.stop())
   await runFor(1000)
+  assert.equal(left, 1)
   assert.equal(telegram.uploads, 1)
   assert.equal(stopped.done, false, 'still waiting for the upload')
   telegram.release()

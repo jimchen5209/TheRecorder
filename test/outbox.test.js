@@ -522,37 +522,25 @@ test('Outbox: startup summary reports N jobs and X MB; silent when none pending'
   assert.match(text, /queued for resend/)
 })
 
-// Verifies low-disk alerts include pending/failed outbox counts and fire once per dip until space recovers
-test('watchDiskSpace: notifies once below threshold with pending and failed counts, then again after recovery', (t) => {
-  t.mock.timers.enable({ apis: ['setInterval'] })
-  const appPath = require.resolve('../dist/App/App')
-  const savedAppStub = require.cache[appPath]
-  delete require.cache[appPath]
-  t.after(() => {
-    require.cache[appPath] = savedAppStub
+// Verifies getStats() accurately reports pending and failed job counts and byte totals
+test('Outbox: getStats reports pending and failed job counts and byte totals', async (t) => {
+  const { logger } = setupEnv(t)
+  const { Outbox } = require('../dist/Delivery/Outbox')
+  const outbox = new Outbox({ tempDir: 'temp', logger })
+  t.after(() => outbox.stop())
+
+  const segFailed = makeSegment('removed', '2026-12-10 20-05-00', [])
+  outbox.enqueue(segFailed, { storageKey: 'removed', platform: 'discord', channelId: 'removed' })
+  await outbox.runOnce()
+
+  const segPending = makeSegment('c1', '2026-12-10 20-00-00', ['u1'])
+  outbox.enqueue(segPending, { storageKey: 'c1', platform: 'discord', channelId: 'c1' })
+
+  const stats = outbox.getStats()
+  assert.deepEqual(stats, {
+    pending: { count: 1, bytes: 1024 + 512 },
+    failed: { count: 1, bytes: 1024 }
   })
-  const { watchDiskSpace } = require('../dist/App/App')
-  const notified = []
-  const watch = { path: '.', minFreeBytes: Number.POSITIVE_INFINITY, everyMs: 1000 }
-  const timer = watchDiskSpace(
-    fakeLogger(),
-    (msg) => notified.push(msg),
-    watch,
-    () => ({ pending: { count: 3, bytes: 2 * 1024 * 1024 }, failed: { count: 1, bytes: 512 * 1024 } })
-  )
-  t.after(() => clearInterval(timer))
-
-  t.mock.timers.tick(1000)
-  t.mock.timers.tick(1000)
-  assert.equal(notified.length, 1)
-  assert.match(notified[0], /pending: 3/)
-  assert.match(notified[0], /failed: 1/)
-
-  watch.minFreeBytes = 0
-  t.mock.timers.tick(1000)
-  watch.minFreeBytes = Number.POSITIVE_INFINITY
-  t.mock.timers.tick(1000)
-  assert.equal(notified.length, 2)
 })
 
 // Ensures secrets present in upload errors are redacted before reaching outbox logs or admin notifications
