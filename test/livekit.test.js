@@ -152,3 +152,118 @@ test('close sends a leave and reports no loss', async (t) => {
   await until(() => server.requests.some((m) => m.case === 'leave'))
   assert.deepEqual(lost, [])
 })
+
+test('ping keepalive: timely pongResp keeps session alive; missing pongResp fires non-fatal signal ping timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 })
+  const { server, socket, session } = await joined(t)
+  const lost = []
+  session.on('lost', (fatal, reason) => lost.push([fatal, reason]))
+
+  // First ping interval triggers pingReq; server answers with pongResp
+  t.mock.timers.tick(5000)
+  await until(() => server.requests.some((m) => m.case === 'pingReq'))
+  socket.send(response('pongResp', new lk.Pong({ lastPingTimestamp: 0n, timestamp: 0n })))
+  await until(() => session.lastPong === 1_005_000)
+
+  // Staying within pingTimeout (15s) keeps the session alive
+  t.mock.timers.tick(10_000)
+  assert.deepEqual(lost, [])
+  assert.equal(session.lost, false)
+
+  // Exceeding pingTimeout without pongResp marks the session lost (non-fatal)
+  t.mock.timers.tick(10_000)
+  assert.deepEqual(lost, [[false, 'signal ping timeout']])
+  assert.equal(session.lost, true)
+})
+
+test('signaling: offer attaches transceiver track by SSRC, and answer, trickle, and mute frames are handled cleanly', async (t) => {
+  const { RTCPeerConnection, MediaStreamTrack } = require('werift')
+  const { server, socket, session, events } = await joined(t)
+  const tracks = []
+  session.on('track', (track, info) => tracks.push({ track, info }))
+
+  // Build a real Opus offer from werift and attach LiveKit a=ssrc msid mapping for TR1
+  const remoteSub = new RTCPeerConnection()
+  const remotePub = new RTCPeerConnection()
+  t.after(async () => {
+    await remoteSub.close().catch(() => undefined)
+    await remotePub.close().catch(() => undefined)
+  })
+  remoteSub.addTrack(new MediaStreamTrack({ kind: 'audio' }))
+  const subOffer = await remoteSub.createOffer()
+  await remoteSub.setLocalDescription(subOffer)
+  const ssrcMatch = /^a=ssrc:(\d+)/m.exec(subOffer.sdp)
+  assert.ok(ssrcMatch, 'werift offer must include an audio SSRC')
+  const sdp = `${subOffer.sdp.trimEnd()}\r\na=ssrc:${ssrcMatch[1]} msid:PA2|TR1 TR1\r\n`
+
+  socket.send(response('offer', new lk.SessionDescription({ type: 'offer', sdp, id: 9 })))
+  await until(() => tracks.length === 1 && server.requests.some((m) => m.case === 'answer'))
+  assert.equal(tracks[0].info?.trackSid, 'TR1')
+  assert.equal(events.find(([type]) => type === 'track')[1].matched, 'TR1')
+
+  // Answer the publisher offer that openPublisher sent
+  await until(() => server.requests.some((m) => m.case === 'offer'))
+  const pubOffer = server.requests.find((m) => m.case === 'offer').value
+  await remotePub.setRemoteDescription({ type: 'offer', sdp: pubOffer.sdp })
+  const pubAnswer = await remotePub.createAnswer()
+  await remotePub.setLocalDescription(pubAnswer)
+  socket.send(response('answer', new lk.SessionDescription({ type: 'answer', sdp: pubAnswer.sdp, id: 1 })))
+
+  // Incoming trickle (both subscriber and publisher targets) and mute frames
+  const candidateInit = JSON.stringify({ candidate: 'candidate:1 1 UDP 2122260223 127.0.0.1 50000 typ host', sdpMid: '0', sdpMLineIndex: 0 })
+  socket.send(response('trickle', new lk.TrickleRequest({ target: lk.SignalTarget.SUBSCRIBER, candidateInit })))
+  socket.send(response('trickle', new lk.TrickleRequest({ target: lk.SignalTarget.PUBLISHER, candidateInit })))
+  socket.send(response('mute', new lk.MuteTrackRequest({ sid: 'TR1', muted: true })))
+  await until(() => events.some(([type]) => type === 'mute'))
+  assert.deepEqual(events.find(([type]) => type === 'mute')[1], { sid: 'TR1', muted: true })
+  assert.ok(!events.some(([type]) => type === 'signal-error'), 'valid signaling frames must not emit signal-error')
+})
+
+test('parseIdentity: falls back to JSON metadata and returns undefined on invalid metadata', () => {
+  const { parseIdentity } = require('../dist/Fluxer/Voice/LiveKitSession')
+  assert.deepEqual(parseIdentity('user_42_conn-1', ''), { userId: '42', connectionId: 'conn-1' })
+  assert.deepEqual(parseIdentity('custom', JSON.stringify({ user_id: '99', connection_id: 'c9' })), { userId: '99', connectionId: 'c9' })
+  assert.deepEqual(parseIdentity('custom', JSON.stringify({ user_id: 123, connection_id: null })), { userId: undefined, connectionId: undefined })
+  assert.deepEqual(parseIdentity('custom', 'not-json'), { userId: undefined, connectionId: undefined })
+})
+
+test('edge cases: default ping timers, iceServers mapping, self update skipped, malformed trickle emits signal-error, and failed subscriber marks lost', async (t) => {
+  const server = await serve(t)
+  const session = new LiveKitSession(server.endpoint, TOKEN)
+  const events = []
+  const lost = []
+  session.on('event', (type, data) => events.push([type, data]))
+  session.on('lost', (fatal, reason) => lost.push([fatal, reason]))
+  t.after(() => session.close())
+
+  const opening = session.open()
+  const socket = await server.connected
+  // Offer before join is ignored safely
+  socket.send(response('offer', new lk.SessionDescription({ type: 'offer', sdp: 'v=0', id: 0 })))
+  // Join with iceServers and zero pingInterval/pingTimeout to exercise defaults
+  socket.send(
+    response(
+      'join',
+      new lk.JoinResponse({
+        participant: participant('PA1', 'user_1_me', []),
+        iceServers: [new lk.ICEServer({ urls: ['stun:127.0.0.1:3478'], username: 'u', credential: 'p' })],
+        pingInterval: 0,
+        pingTimeout: 0
+      })
+    )
+  )
+  await opening
+
+  // Self participant in update is skipped; findTrack without ssrc returns undefined
+  socket.send(response('update', new lk.ParticipantUpdate({ participants: [participant('PA1', 'user_1_me', [mic('SELF1')])] })))
+  assert.equal(session.findTrack({}), undefined)
+
+  // Malformed trickle JSON triggers signal-error event rather than crashing
+  socket.send(response('trickle', new lk.TrickleRequest({ target: lk.SignalTarget.SUBSCRIBER, candidateInit: '{bad-json' })))
+  await until(() => events.some(([type]) => type === 'signal-error'))
+  assert.equal(session.tracks.has('SELF1'), false)
+
+  // Subscriber peer entering failed state marks the session lost (non-fatal)
+  session.sub.connectionStateChange.execute('failed')
+  assert.deepEqual(lost, [[false, 'subscriber peer failed']])
+})

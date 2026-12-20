@@ -299,3 +299,91 @@ test('FluxerVoice: an update after shutdown does not join', async () => {
   await runFor(2000)
   assert.equal(joins, 0)
 })
+
+test('DiscordVoice: updateStatus logs warn on DiscordRESTError and error on generic Error without interrupting recording', async () => {
+  const { DiscordRESTError } = require('@projectdysnomia/dysnomia')
+  const logs = []
+  const unhandled = []
+  const onUnhandled = (err) => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    let nextErr = new DiscordRESTError({ method: 'PATCH', path: '/guilds/g1/members/@me' }, { statusCode: 403 }, { code: 50013, message: 'Missing Permissions' }, '')
+    const conn = fakeConnection()
+    const client = fakeDiscord(['u1'])
+    client.getChannel = () => ({
+      voiceMembers: [{ id: 'u1' }],
+      guild: { editMember: async () => Promise.reject(nextErr) }
+    })
+    client.joinVoiceChannel = async () => conn
+    client.voiceConnections = { find: () => conn }
+    const voice = new DiscordVoice(client, config, fakeLogger(logs))
+    voice.recording.recorder = fakeRecorder()
+
+    // First updateStatus (during startRecording) hits DiscordRESTError -> warn
+    voice.startRecording(conn)
+    await new Promise(setImmediate)
+    assert.equal(voice.active, true)
+    assert.ok(logs.some(([level, msg]) => level === 'warn' && /Failed to update nickname/.test(String(msg))))
+
+    // Second updateStatus hits generic Error -> error
+    nextErr = new Error('network glitch')
+    voice.updateStatus()
+    await new Promise(setImmediate)
+    assert.equal(voice.active, true)
+    assert.ok(logs.some(([level, msg]) => level === 'error' && /Failed to update status: network glitch/.test(String(msg))))
+    assert.deepEqual(unhandled, [])
+
+    client.getChannel = () => ({ voiceMembers: [], guild: { editMember: async () => undefined } })
+    await stopVoice(voice)
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
+})
+
+test('DiscordVoice: reconnect ready event resets errorFailSafe and reconnectFailSafe and forwards debug when enabled', async (t) => {
+  const logs = []
+  const prevDebug = app.config.logging.debug
+  app.config.logging.debug = true
+  t.after(() => {
+    app.config.logging.debug = prevDebug
+  })
+
+  const conn = fakeConnection()
+  const client = fakeDiscord(['u1'])
+  let joined = false
+  client.joinVoiceChannel = async () => {
+    client.joins++
+    joined = true
+    return conn
+  }
+  client.voiceConnections = { find: () => (joined ? conn : undefined) }
+  client.leaveVoiceChannel = () => {
+    joined = false
+  }
+  const voice = new DiscordVoice(client, sending, fakeLogger(logs))
+  const calls = []
+  voice.recording.recorder = {
+    startStream: () => calls.push('startStream'),
+    stop: async () => (calls.push('stop'), undefined),
+    endStream: () => undefined,
+    storeBuffer: () => undefined,
+    saver: { getFilePeriod: async () => undefined }
+  }
+  await runFor(1000)
+
+  // Debug event forwarded when logging.debug is true
+  conn.emit('debug', 'heartbeat ack')
+  assert.ok(logs.some(([level, msg]) => level === 'debug' && msg === 'heartbeat ack'))
+
+  // 4 errors (below threshold 5), then ready resets both fail-safes
+  for (let i = 0; i < 4; i++) conn.emit('error', new Error(`e${i}`))
+  conn.emit('ready')
+  assert.ok(logs.some(([level, msg]) => level === 'warn' && msg === 'Voice connection reconnected.'))
+
+  // 4 more errors immediately after ready must NOT exceed threshold 5
+  for (let i = 0; i < 4; i++) conn.emit('error', new Error(`after-${i}`))
+  await runFor(1000)
+  assert.equal(calls.filter((c) => c === 'stop').length, 0, 'errorFailSafe was reset by ready')
+
+  await stopVoice(voice)
+})

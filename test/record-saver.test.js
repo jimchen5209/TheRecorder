@@ -307,3 +307,71 @@ test('RecordSaver: all per-user files failing still delivers mixed file; mixed f
   badMixed.end('mix')
   await assert.rejects(saver2.endSession(), /mixed boom/)
 })
+
+test('RecordSaver: mid-recording addUser and removeUser writes u2 only in the active segment, not the next', { skip }, async (t) => {
+  const tmp = useTempCwd()
+  const saver = new RecordSaver(channel({ id: 'c1', storageKey: 'mid-user', timeZone: 'UTC' }), fakeLogger(), false)
+  const mixed = fakeMixer()
+  const userMixers = {}
+  t.after(() => {
+    mixed.end()
+    userMixers.u2?.end()
+    tmp.cleanup()
+  })
+  saver.setRecvMixer(mixed)
+  saver.setUserMixers(userMixers)
+  saver.startSession()
+
+  // u2 joins mid-recording
+  const u2 = fakeMixer()
+  userMixers.u2 = u2
+  saver.addUser('u2')
+  mixed.write(tone(3000, { channels: 'left' }))
+  u2.write(tone(3000, { channels: 'left' }))
+  await sleep(1100)
+
+  // u2 leaves before segment rotation (stop mixer then removeUser)
+  u2.end()
+  saver.removeUser('u2')
+  const first = await saver.getFilePeriod()
+
+  // Next segment must not open a new file for removed user u2
+  mixed.write(tone(3000, { channels: 'left' }))
+  await sleep(1100)
+  mixed.end()
+  const second = await saver.endSession()
+
+  assert.ok(fs.existsSync(first.audioFilePath))
+  assert.deepEqual(
+    first.perUserFiles.map((f) => f.user),
+    ['u2']
+  )
+  assert.ok(peakOf(first.perUserFiles[0].audioFilePath) > 2000)
+  assert.ok(fs.existsSync(second.audioFilePath))
+  assert.deepEqual(second.perUserFiles, [])
+})
+
+test('RecordSaver: closeOutput drains mp3 via resume() when no file is open, and guards unset userMixers/unknown user', (t) => {
+  const tmp = useTempCwd()
+  t.after(() => tmp.cleanup())
+  const saver = new RecordSaver(channel({ id: 'c1', storageKey: 'drain-test', timeZone: 'UTC' }), fakeLogger(), false)
+
+  // addUser before setUserMixers and removeUser for unknown user are safe no-ops
+  saver.addUser('u0')
+  saver.removeUser('unknown')
+
+  const mp3 = new PassThrough()
+  mp3.done = Promise.resolve()
+  let resumed = 0
+  const origResume = mp3.resume.bind(mp3)
+  mp3.resume = () => {
+    resumed++
+    return origResume()
+  }
+  saver.encode = () => mp3
+  saver.setUserMixers({ u1: fakeMixer() })
+
+  // Removing u1 before startSession() closes an output with no open file handle
+  saver.removeUser('u1')
+  assert.equal(resumed, 1, 'closeOutput must call mp3.resume() so FFmpeg stdout never blocks')
+})
