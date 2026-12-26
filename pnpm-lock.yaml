@@ -239,7 +239,7 @@ importers:
         version: 0.29.3
       ws:
         specifier: ^8.21.0
-        version: 8.23.1(bufferutil@4.2.0)
+        version: 8.23.2(bufferutil@4.2.0)
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.10
@@ -1142,8 +1142,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -1280,7 +1280,7 @@ snapshots:
     dependencies:
       '@fluxerjs/types': 3.5.0
       '@fluxerjs/util': 3.5.0
-      ws: 8.23.1(bufferutil@4.2.0)
+      ws: 8.23.2(bufferutil@4.2.0)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -1304,7 +1304,7 @@ snapshots:
 
   '@projectdysnomia/dysnomia@0.2.4(patch_hash=6352d8c2945d8257c3e87d8000a2f398d0b2ffdc1f4a958efc0e1c8ac19588a2)(@discordjs/opus@0.11.0)(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)(bufferutil@4.2.0)(erlpack@0.1.4)(sodium-native@5.2.2(bare-events@2.9.1))':
     dependencies:
-      ws: 8.23.1(bufferutil@4.2.0)
+      ws: 8.23.2(bufferutil@4.2.0)
     optionalDependencies:
       '@discordjs/opus': 0.11.0
       '@snazzah/davey': 0.1.12(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)
@@ -2031,7 +2031,7 @@ snapshots:
   wrappy@1.0.2:
     optional: true
 
-  ws@8.23.1(bufferutil@4.2.0):
+  ws@8.23.2(bufferutil@4.2.0):
     optionalDependencies:
       bufferutil: 4.2.0
 
